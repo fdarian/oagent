@@ -9,7 +9,7 @@
 	"types": "./src/index.ts",
 	"scripts": {
 		"dev": "bun --watch --no-clear-screen scripts/dev.ts",
-		"check:type": "tsc --noEmit",
+		"check:type": "tsrs --noEmit",
 		"db:generate": "drizzle-kit generate && bun scripts/gen-migrations.ts",
 		"gen-migrations": "bun scripts/gen-migrations.ts"
 	},
@@ -30,6 +30,7 @@
 		"@types/bun": "^1.4.2",
 		"devsess": "^0.5.0",
 		"drizzle-kit": "^0.31.11",
+		"tsrs": "catalog:",
 		"typescript": "catalog:"
 	}
 }
