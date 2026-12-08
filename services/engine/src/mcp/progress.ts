@@ -1,6 +1,6 @@
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { ServerContext } from '@modelcontextprotocol/server';
 import { Effect } from 'effect';
+import type { JobUpdate } from '../job-update.ts';
 import type { Jobs } from '../jobs.ts';
 
 export function progressMessage(event: unknown): string | undefined {
@@ -38,6 +38,26 @@ export function progressMessage(event: unknown): string | undefined {
 			return 'title' in event && typeof event.title === 'string'
 				? event.title
 				: undefined;
+		case 'permission_request': {
+			if (!('requestId' in event) || typeof event.requestId !== 'string')
+				return undefined;
+			const title =
+				'toolCall' in event &&
+				typeof event.toolCall === 'object' &&
+				event.toolCall !== null &&
+				'title' in event.toolCall &&
+				typeof event.toolCall.title === 'string'
+					? event.toolCall.title
+					: 'tool call';
+			return `Permission requested: ${title} (${event.requestId})`;
+		}
+		case 'permission_resolved': {
+			if (!('outcome' in event) || typeof event.outcome !== 'string')
+				return undefined;
+			return 'optionId' in event && typeof event.optionId === 'string'
+				? `Permission ${event.outcome}: ${event.optionId}`
+				: `Permission ${event.outcome}`;
+		}
 		case 'current_mode_update':
 			return 'currentModeId' in event && typeof event.currentModeId === 'string'
 				? `Switched to ${event.currentModeId}`
@@ -108,7 +128,7 @@ export function waitWithProgress(
 					cleanup();
 					notifications.then(() => resolve(outcome), reject);
 				};
-				const onEvent = (event: SessionUpdate, sequence: number) => {
+				const onEvent = (event: JobUpdate, sequence: number) => {
 					if (finished || sequence <= lastSequence) return;
 					lastSequence = sequence;
 					const message = progressMessage(event);
@@ -122,7 +142,7 @@ export function waitWithProgress(
 					onAbort();
 					return;
 				}
-				const buffered: Array<{ event: SessionUpdate; sequence: number }> = [];
+				const buffered: Array<{ event: JobUpdate; sequence: number }> = [];
 				let replaying = true;
 				let terminalDuringReplay = false;
 				let shutdownDuringReplay = false;

@@ -1,4 +1,3 @@
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { Clock, Effect, Ref, Schema, Stream } from 'effect';
 import { Sse } from 'effect/encoding';
 import {
@@ -6,7 +5,7 @@ import {
 	OagentRequestError,
 	OagentUnavailableError,
 } from './errors.ts';
-import type { JobEvent } from './types.ts';
+import type { JobEvent, JobUpdate } from './types.ts';
 
 const TERMINAL_SENTINEL = '__terminal__';
 
@@ -53,8 +52,8 @@ function parseJobFrame(frame: Sse.Event) {
 		}
 		return {
 			kind: 'event',
-			// The engine only writes SessionUpdate payloads on this stream.
-			event: { sequence, update: data as SessionUpdate },
+			// The engine writes SessionUpdate and permission job events on this stream.
+			event: { sequence, update: data as JobUpdate },
 		} as const;
 	});
 }

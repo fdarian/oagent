@@ -28,6 +28,7 @@ import type {
 	JobChange,
 	JobEvent,
 	JobEventsOptions,
+	PermissionOutcome,
 	SessionResult,
 	SessionResultOptions,
 	SessionStartInput,
@@ -251,6 +252,12 @@ function makeOagent(options: OagentOptions = {}) {
 					}),
 				changes: (): Stream.Stream<JobChange, OagentError> =>
 					jobChangeStream(eventFrames('/jobs/events'), url),
+			},
+			permissions: {
+				respond: (requestId: string, outcome: PermissionOutcome) =>
+					call((signal) =>
+						rpc.permissions.respond({ requestId, outcome }, { signal }),
+					),
 			},
 		};
 	});

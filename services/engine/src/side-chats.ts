@@ -1,6 +1,5 @@
 /// <reference types="bun" />
 
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { randomUUIDv7 } from 'bun';
 import { and, eq, isNull } from 'drizzle-orm';
 import { Context, Effect, Layer, Ref, Schema } from 'effect';
@@ -9,6 +8,7 @@ import { Db } from './db/client.ts';
 import * as schema from './db/schema.ts';
 import { sessionModelInput } from './harness.ts';
 import { HarnessRegistry } from './harness-registry.ts';
+import type { JobUpdate } from './job-update.ts';
 import { JobNotFound, JobStartError, Jobs } from './jobs.ts';
 import { Sessions } from './sessions.ts';
 
@@ -138,7 +138,7 @@ export class SideChats extends Context.Service<SideChats>()(
 				});
 
 			const readTurnEvents = (jobId: string) => {
-				const events: Array<{ event: SessionUpdate; createdAt: number }> = [];
+				const events: Array<{ event: JobUpdate; createdAt: number }> = [];
 				let cursor = 0;
 				while (true) {
 					const page = jobs.readEventsPage(jobId, cursor, 100);

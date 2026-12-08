@@ -1,5 +1,5 @@
 import type {
-	SessionUpdate,
+	JobUpdate,
 	ToolCallContent,
 	ToolCallLocation,
 	ToolKind,
@@ -126,11 +126,11 @@ type OpenReasoning = {
 };
 
 type UserMessageChunk = Extract<
-	SessionUpdate,
+	JobUpdate,
 	{ sessionUpdate: 'user_message_chunk' }
 >;
 
-function isSteerMessageChunk(event: SessionUpdate): event is UserMessageChunk {
+function isSteerMessageChunk(event: JobUpdate): event is UserMessageChunk {
 	return (
 		event.sessionUpdate === 'user_message_chunk' &&
 		event._meta?.['oagent/steer'] === true
@@ -285,7 +285,7 @@ function isRunningToolState(
 
 function applyTimelineEvent(
 	state: TimelineReduceState,
-	event: SessionUpdate,
+	event: JobUpdate,
 	createdAt: number,
 ): TimelineReduceState {
 	const isSteerChunk = isSteerMessageChunk(event);
@@ -705,7 +705,7 @@ function readBoolean(value: unknown, key: string): boolean | undefined {
 const ROOT_TIMELINE_ID = 'root';
 
 /** Reads the Agent tool call a Claude subagent's event belongs to. */
-function readClaudeParentToolUseId(event: SessionUpdate): string | undefined {
+function readClaudeParentToolUseId(event: JobUpdate): string | undefined {
 	if (!('_meta' in event) || !isRecord(event._meta)) return undefined;
 	const parentToolUseId = readString(event._meta.claudeCode, 'parentToolUseId');
 	if (parentToolUseId === undefined) return undefined;
@@ -725,9 +725,7 @@ function readNestedString(
 	return readString(value[parentKey], key);
 }
 
-function readChildSessionMeta(
-	event: SessionUpdate,
-): ChildSessionMeta | undefined {
+function readChildSessionMeta(event: JobUpdate): ChildSessionMeta | undefined {
 	if (!('_meta' in event) || !isRecord(event._meta)) return undefined;
 	const value = event._meta['opencode/child-session'];
 	if (value === undefined) return undefined;
@@ -974,7 +972,7 @@ function compactActivityText(prefix: string, text: string): string {
 }
 
 function activityForChildEvent(
-	event: SessionUpdate,
+	event: JobUpdate,
 	timeline: TimelineReduceState,
 	previousActivity: string | undefined,
 ): string {
@@ -1021,7 +1019,7 @@ type NativeSubagentMeta = {
 
 /** Reads the engine's `oagent/subagent` tag on native Claude subagent events. */
 function readNativeSubagentMeta(
-	event: SessionUpdate,
+	event: JobUpdate,
 ): NativeSubagentMeta | undefined {
 	if (!('_meta' in event) || !isRecord(event._meta)) return undefined;
 	const value = event._meta['oagent/subagent'];
@@ -1085,7 +1083,7 @@ function resolveNativeRoute(
 }
 
 type SubagentUpdateEvent = Extract<
-	SessionUpdate,
+	JobUpdate,
 	{ sessionUpdate: 'subagent_update' }
 >;
 
@@ -1295,7 +1293,7 @@ function linkNativeAgentPart(state: ReduceState, childId: string): ReduceState {
 
 function linkNativeAgentParts(
 	state: ReduceState,
-	event: SessionUpdate,
+	event: JobUpdate,
 ): ReduceState {
 	const candidates = new Set<string>();
 	const meta = readNativeSubagentMeta(event);
@@ -1409,7 +1407,7 @@ function findToolPartOwner(
 
 function resolveChildRoute(
 	state: ReduceState,
-	event: SessionUpdate,
+	event: JobUpdate,
 ): ChildRoute | undefined {
 	const childMeta = readChildSessionMeta(event);
 	if (childMeta !== undefined) return { meta: childMeta, origin: 'session' };
@@ -1448,7 +1446,7 @@ function resolveChildRoute(
 
 export function applyEvent(
 	state: ReduceState,
-	event: SessionUpdate,
+	event: JobUpdate,
 	createdAt: number,
 ): ReduceState {
 	return linkNativeAgentParts(
@@ -1459,7 +1457,7 @@ export function applyEvent(
 
 function applyEventToChildren(
 	state: ReduceState,
-	event: SessionUpdate,
+	event: JobUpdate,
 	createdAt: number,
 ): ReduceState {
 	if (event.sessionUpdate === 'subagent_update') {
@@ -1695,7 +1693,7 @@ export function toDisplayState(state: ReduceState): DisplayState {
 	};
 }
 
-export function reduceEvents(events: SessionUpdate[]): AdapterResult {
+export function reduceEvents(events: JobUpdate[]): AdapterResult {
 	let state = createInitialState();
 	const now = Date.now();
 
@@ -1710,7 +1708,7 @@ export function reduceEvents(events: SessionUpdate[]): AdapterResult {
 }
 
 export function reduceTimedEvents(
-	events: Array<{ event: SessionUpdate; createdAt: number }>,
+	events: Array<{ event: JobUpdate; createdAt: number }>,
 	finalizedAt: number,
 ): AdapterResult {
 	let state = createInitialState();

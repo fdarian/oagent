@@ -1017,4 +1017,140 @@ describe('native subagent sessions', () => {
 			{ outcome: 'cancelled' },
 		]);
 	});
+
+	describe('ask-mode permission handlers', () => {
+		const allow = async () =>
+			({
+				outcome: { outcome: 'selected', optionId: 'allow' },
+			}) as const;
+
+		/** Runs a child-session permission prompt and returns the outcome the agent saw. */
+		const askOutcome = (
+			connection: Effect.Success<ReturnType<typeof connect>>,
+		) =>
+			prompt(connection, 'permission').pipe(
+				Effect.map((response) => {
+					const meta = response._meta;
+					if (meta === undefined || meta === null) {
+						throw new Error('expected the permission outcome in _meta');
+					}
+					return meta.permissionOutcome;
+				}),
+			);
+
+		test('aborts the handler signal when the ACP side cancels the request', async () => {
+			const result = await Effect.runPromise(
+				Effect.scoped(
+					Effect.gen(function* () {
+						const connection = yield* connect(true);
+						const received: Array<SessionUpdate> = [];
+						let signal: AbortSignal | undefined;
+						connection.registerListener(
+							'root',
+							(update) => received.push(update),
+							(_params, requestSignal) => {
+								signal = requestSignal;
+								return new Promise(() => {});
+							},
+						);
+						yield* prompt(connection, 'go');
+						const outcome = yield* Effect.all(
+							[
+								askOutcome(connection),
+								Effect.promise(async () => {
+									while (signal === undefined) await Bun.sleep(5);
+									const before = {
+										aborted: signal.aborted,
+										inFlight: connection.hasInFlightPermissions('root'),
+									};
+									connection.cancelPermissions('root');
+									return {
+										...before,
+										abortedAfter: signal.aborted,
+										inFlightAfter: connection.hasInFlightPermissions('root'),
+									};
+								}),
+							],
+							{ concurrency: 'unbounded' },
+						);
+						return outcome;
+					}),
+				),
+			);
+
+			expect(result[0]).toEqual({ outcome: 'cancelled' });
+			expect(result[1]).toEqual({
+				aborted: false,
+				inFlight: true,
+				abortedAfter: true,
+				inFlightAfter: false,
+			});
+		});
+
+		test('cancels instead of auto-approving once the ask turn has unregistered', async () => {
+			const outcomes = await Effect.runPromise(
+				Effect.scoped(
+					Effect.gen(function* () {
+						const connection = yield* connect(true);
+						const received: Array<SessionUpdate> = [];
+						const listener = (update: SessionUpdate) => received.push(update);
+						const unregister = connection.registerListener(
+							'root',
+							listener,
+							allow,
+						);
+						yield* prompt(connection, 'go');
+						const asked = yield* askOutcome(connection);
+						unregister();
+						connection.registerListener('root', listener, allow)();
+						const orphaned = yield* askOutcome(connection);
+						// A turn registering without a handler is auto-approve again.
+						connection.registerListener('root', listener);
+						const auto = yield* askOutcome(connection);
+						return [asked, orphaned, auto];
+					}),
+				),
+			);
+
+			expect(outcomes).toEqual([
+				{ outcome: 'selected', optionId: 'allow' },
+				{ outcome: 'cancelled' },
+				{ outcome: 'selected', optionId: 'allow' },
+			]);
+		});
+
+		test('an old turn unregistering leaves the next turn handler and listener in place', async () => {
+			const outcomes = await Effect.runPromise(
+				Effect.scoped(
+					Effect.gen(function* () {
+						const connection = yield* connect(true);
+						const first: Array<SessionUpdate> = [];
+						const second: Array<SessionUpdate> = [];
+						const unregisterFirst = connection.registerListener(
+							'root',
+							(update) => first.push(update),
+							async () => ({ outcome: { outcome: 'cancelled' } }),
+						);
+						connection.registerListener(
+							'root',
+							(update) => second.push(update),
+							async () => ({
+								outcome: { outcome: 'selected', optionId: 'allow' },
+							}),
+						);
+						yield* prompt(connection, 'go');
+						unregisterFirst();
+						const outcome = yield* askOutcome(connection);
+						return { outcome, firstCount: first.length };
+					}),
+				),
+			);
+
+			expect(outcomes.outcome).toEqual({
+				outcome: 'selected',
+				optionId: 'allow',
+			});
+			expect(outcomes.firstCount).toBe(0);
+		});
+	});
 });

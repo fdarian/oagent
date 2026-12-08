@@ -11,10 +11,15 @@ import { type Backend, type Harness, UnknownHarness } from './harness.ts';
 import { HarnessRegistry } from './harness-registry.ts';
 import { JobStartError, Jobs } from './jobs.ts';
 import type { OpenCode } from './opencode.ts';
+import { PermissionRequests } from './permission-requests.ts';
 import { Sessions } from './sessions.ts';
 import { Settings } from './settings.ts';
 import { SIDE_CHAT_FIRST_PROMPT_REMINDER, SideChats } from './side-chats.ts';
-import { connectTestDatabase, createTestDatabase } from './test-database.ts';
+import {
+	connectTestDatabase,
+	createTestDatabase,
+	createTestPermissionRequests,
+} from './test-database.ts';
 import { Worktrees } from './worktree.ts';
 
 type TestDatabase = ReturnType<typeof createTestDatabase>;
@@ -155,6 +160,10 @@ async function createSideChatServices(
 		Jobs.make.pipe(
 			Effect.provideService(Scope.Scope, Effect.runSync(Scope.make())),
 			Effect.provideService(Db, dbService),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(dbService),
+			),
 			Effect.provideService(
 				HarnessRegistry,
 				createHarnessRegistry(opencode, others),

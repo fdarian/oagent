@@ -20,6 +20,7 @@ import { Harnesses, type HarnessRecord } from '../harnesses.ts';
 import { HISTORY_MAX_LIMIT, HISTORY_MIN_LIMIT } from '../history/limits.ts';
 import { IdleExit } from '../idle.ts';
 import { Jobs } from '../jobs.ts';
+import { PermissionRequests } from '../permission-requests.ts';
 import { requestLogFields } from '../request-log.ts';
 import { SessionCosts } from '../session-costs.ts';
 import { Sessions } from '../sessions.ts';
@@ -38,6 +39,7 @@ export type EngineServices =
 	| HarnessRegistry
 	| CustomHarnesses
 	| Agents
+	| PermissionRequests
 	| IdleExit;
 export type EngineContext = WithEffectContext<EngineServices>;
 
@@ -204,9 +206,12 @@ const router = procedure.router({
 			.input(Schema.toStandardSchemaV1(Schema.Struct({ jobId: Schema.String })))
 			.effect(function* (options) {
 				const jobs = yield* Jobs;
+				const permissionRequests = yield* PermissionRequests;
 				const job = jobs.getRootJobMetadata(options.input.jobId);
 				if (job === undefined) return undefined;
 				return {
+					pendingPermissions:
+						job.status === 'running' ? permissionRequests.pending(job.id) : [],
 					id: job.id,
 					title: job.title,
 					status: job.status,
@@ -351,6 +356,10 @@ const router = procedure.router({
 						model: Schema.optional(Schema.String),
 						agent_type: Schema.optional(Schema.String),
 						forkId: Schema.optional(Schema.String),
+						permission: Schema.optional(
+							Schema.Literals(['auto-approve', 'ask']),
+						),
+						mode: Schema.optional(Schema.String),
 						acp: Schema.optional(
 							Schema.Struct({
 								binary: Schema.String,
@@ -377,6 +386,8 @@ const router = procedure.router({
 					agent: options.input.agent,
 					agentType: options.input.agent_type,
 					forkId: options.input.forkId,
+					permission: options.input.permission,
+					mode: options.input.mode,
 					worktree: options.input.worktree,
 				});
 			}),
@@ -465,7 +476,14 @@ const router = procedure.router({
 			)
 			.effect(function* (options) {
 				const sessions = yield* Sessions;
-				return yield* sessions.get(options.input);
+				const permissionRequests = yield* PermissionRequests;
+				const session = yield* sessions.get(options.input);
+				const running = session.jobs.find((job) => job.status === 'running');
+				return {
+					...session,
+					pendingPermissions:
+						running === undefined ? [] : permissionRequests.pending(running.id),
+				};
 			}),
 		cost: procedure
 			.input(
@@ -474,6 +492,28 @@ const router = procedure.router({
 			.effect(function* (options) {
 				const costs = yield* SessionCosts;
 				return yield* costs.get(options.input.sessionId);
+			}),
+	},
+	permissions: {
+		respond: procedure
+			.input(
+				Schema.toStandardSchemaV1(
+					Schema.Struct({
+						requestId: Schema.String,
+						outcome: Schema.Union([
+							Schema.Struct({
+								type: Schema.Literal('selected'),
+								optionId: Schema.String,
+							}),
+							Schema.Struct({ type: Schema.Literal('rejected') }),
+						]),
+					}),
+				),
+			)
+			.effect(function* (options) {
+				const permissionRequests = yield* PermissionRequests;
+				yield* permissionRequests.respond(options.input);
+				return { ok: true as const };
 			}),
 	},
 	sideChats: {

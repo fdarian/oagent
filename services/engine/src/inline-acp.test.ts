@@ -14,10 +14,14 @@ import { HarnessRegistry } from './harness-registry.ts';
 import { recoveryDecision } from './job-recovery.ts';
 import { Jobs } from './jobs.ts';
 import { OpenCode } from './opencode.ts';
+import { PermissionRequests } from './permission-requests.ts';
 import { Pi } from './pi.ts';
 import { Sessions } from './sessions.ts';
 import { Settings } from './settings.ts';
-import { createTestDatabase } from './test-database.ts';
+import {
+	createTestDatabase,
+	createTestPermissionRequests,
+} from './test-database.ts';
 import { Worktrees } from './worktree.ts';
 
 const agentScript = fileURLToPath(
@@ -74,10 +78,12 @@ function createEnvironment() {
 	const worktrees = {
 		ensureEnabled: () => Effect.void,
 	} as unknown as Worktrees['Service'];
+	const permissionRequests = createTestPermissionRequests(dbService);
 	const makeJobs = () =>
 		Jobs.make.pipe(
 			Effect.provideService(Scope.Scope, scope),
 			Effect.provideService(Db, dbService),
+			Effect.provideService(PermissionRequests, permissionRequests),
 			Effect.provideService(HarnessRegistry, registry),
 			Effect.provideService(Agents, {} as Agents['Service']),
 			Effect.provideService(Worktrees, worktrees),
@@ -98,6 +104,7 @@ function createEnvironment() {
 		jobs,
 		sessions,
 		makeJobs,
+		permissionRequests,
 		close: () => Effect.runPromise(Scope.close(scope, Exit.succeed(undefined))),
 	};
 }
@@ -133,6 +140,7 @@ const startInline = (
 		acp: ReturnType<typeof freshCommand>;
 		model?: string;
 		prompt?: string;
+		permission?: 'auto-approve' | 'ask';
 	},
 ) =>
 	Effect.runPromise(
@@ -142,6 +150,7 @@ const startInline = (
 			cwd: process.cwd(),
 			model: input.model,
 			acp: input.acp,
+			permission: input.permission,
 		}),
 	);
 
@@ -512,6 +521,165 @@ describe('forking and recovering an inline session', () => {
 		if (result.status !== 'done') throw new Error('expected done');
 		expect(result.text.endsWith(':m2')).toBe(true);
 		expect(jobRow(environment, job.uuid).resume_count).toBe(1);
+		await environment.close();
+	});
+});
+
+describe('ask-mode permission requests', () => {
+	const startAsking = async (environment: Environment) => {
+		const started = await startInline(environment, {
+			acp: freshCommand(),
+			model: 'm',
+			prompt: 'request-permission',
+			permission: 'ask',
+		});
+		const deadline = Date.now() + 10_000;
+		while (environment.permissionRequests.pending(started.jobId).length === 0) {
+			if (Date.now() > deadline) throw new Error('no permission request');
+			await Bun.sleep(10);
+		}
+		return started;
+	};
+
+	const permissionEvents = (environment: Environment, jobId: string) =>
+		environment.jobs
+			.readAllEvents(jobId)
+			.filter(
+				(event) =>
+					event.sessionUpdate === 'permission_request' ||
+					event.sessionUpdate === 'permission_resolved',
+			);
+
+	const respond = (
+		environment: Environment,
+		requestId: string,
+		outcome: Parameters<
+			Environment['permissionRequests']['respond']
+		>[0]['outcome'],
+	) =>
+		Effect.runPromise(
+			environment.permissionRequests.respond({ requestId, outcome }),
+		);
+
+	test('holds the request until answered, then delivers the selected option', async () => {
+		const environment = createEnvironment();
+		const started = await startAsking(environment);
+		const pending = environment.permissionRequests.pending(started.jobId);
+		expect(pending).toHaveLength(1);
+		expect(pending[0]?.toolCall.title).toBe('Run ls');
+		expect(pending[0]?.options.map((option) => option.optionId)).toEqual([
+			'allow',
+			'reject',
+		]);
+		expect(
+			await Effect.runPromise(
+				environment.jobs.wait({ jobId: started.jobId, timeoutMs: 0 }),
+			),
+		).toMatchObject({ status: 'running' });
+
+		await respond(environment, pending[0]?.requestId ?? '', {
+			type: 'selected',
+			optionId: 'allow',
+		});
+		expect(await finish(environment, started.jobId)).toMatchObject({
+			status: 'done',
+			text: 'permission: selected allow',
+		});
+		expect(environment.permissionRequests.pending(started.jobId)).toEqual([]);
+		expect(permissionEvents(environment, started.jobId)).toEqual([
+			expect.objectContaining({ sessionUpdate: 'permission_request' }),
+			{
+				sessionUpdate: 'permission_resolved',
+				requestId: pending[0]?.requestId,
+				outcome: 'selected',
+				optionId: 'allow',
+			},
+		]);
+		await environment.close();
+	});
+
+	test("rejecting selects the agent's reject_once option", async () => {
+		const environment = createEnvironment();
+		const started = await startAsking(environment);
+		const requestId =
+			environment.permissionRequests.pending(started.jobId)[0]?.requestId ?? '';
+		await respond(environment, requestId, { type: 'rejected' });
+		expect(await finish(environment, started.jobId)).toMatchObject({
+			status: 'done',
+			text: 'permission: selected reject',
+		});
+		expect(permissionEvents(environment, started.jobId)[1]).toMatchObject({
+			outcome: 'rejected',
+			optionId: 'reject',
+		});
+		await environment.close();
+	});
+
+	test('an option the request did not offer is refused and the request stays pending', async () => {
+		const environment = createEnvironment();
+		const started = await startAsking(environment);
+		const requestId =
+			environment.permissionRequests.pending(started.jobId)[0]?.requestId ?? '';
+		const error = await Effect.runPromise(
+			environment.permissionRequests
+				.respond({
+					requestId,
+					outcome: { type: 'selected', optionId: 'nope' },
+				})
+				.pipe(Effect.flip),
+		);
+		expect(error).toMatchObject({
+			_tag: 'PermissionOptionNotOffered',
+			optionId: 'nope',
+		});
+		expect(environment.permissionRequests.pending(started.jobId)).toHaveLength(
+			1,
+		);
+		await Effect.runPromise(
+			environment.sessions.cancel({ sessionId: started.sessionId }),
+		);
+		await environment.close();
+	});
+
+	test('cancelling while pending cancels the request promptly', async () => {
+		const environment = createEnvironment();
+		const started = await startAsking(environment);
+		const requestId =
+			environment.permissionRequests.pending(started.jobId)[0]?.requestId ?? '';
+		const startedAt = Date.now();
+		await Effect.runPromise(
+			environment.sessions.cancel({ sessionId: started.sessionId }),
+		);
+		// cancelAndAwait gives the agent 20s; answering the request must not need it.
+		expect(Date.now() - startedAt).toBeLessThan(5_000);
+		expect(jobRow(environment, started.jobId).status).toBe('cancelled');
+		expect(environment.permissionRequests.pending(started.jobId)).toEqual([]);
+		expect(permissionEvents(environment, started.jobId)[1]).toEqual({
+			sessionUpdate: 'permission_resolved',
+			requestId,
+			outcome: 'cancelled',
+		});
+		const error = await Effect.runPromise(
+			environment.permissionRequests
+				.respond({ requestId, outcome: { type: 'rejected' } })
+				.pipe(Effect.flip),
+		);
+		expect(error).toMatchObject({ _tag: 'PermissionNotPending', requestId });
+		await environment.close();
+	});
+
+	test('auto-approve sessions pick the allow option without permission events', async () => {
+		const environment = createEnvironment();
+		const started = await startInline(environment, {
+			acp: freshCommand(),
+			model: 'm',
+			prompt: 'request-permission',
+		});
+		expect(await finish(environment, started.jobId)).toMatchObject({
+			status: 'done',
+			text: 'permission: selected allow',
+		});
+		expect(permissionEvents(environment, started.jobId)).toEqual([]);
 		await environment.close();
 	});
 });

@@ -39,7 +39,9 @@ import {
 	RecoveryTimings,
 	recoveryDecision,
 } from './job-recovery.ts';
+import type { JobUpdate } from './job-update.ts';
 import { ModelResolutionError, parseModelInput } from './model-input.ts';
+import { PermissionRequests } from './permission-requests.ts';
 import {
 	type WorktreeError,
 	type WorktreeRequest,
@@ -136,7 +138,7 @@ type WaitResult =
 	| { readonly status: 'cancelled'; readonly sessionId?: string };
 
 type EventPage = {
-	events: { event: SessionUpdate; sequence: number; createdAt: number }[];
+	events: { event: JobUpdate; sequence: number; createdAt: number }[];
 	nextCursor: number | null;
 };
 
@@ -195,6 +197,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		const harnessRegistry = yield* HarnessRegistry;
 		const worktrees = yield* Worktrees;
 		const agents = yield* Agents;
+		const permissionRequests = yield* PermissionRequests;
 		const dbService = yield* Db;
 		const timings = yield* RecoveryTimings;
 		const engineStartedAt = Date.now();
@@ -363,7 +366,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 
 		const insertEvent = (
 			jobId: number,
-			event: SessionUpdate,
+			event: JobUpdate,
 		): { id: number; inserted: boolean } => {
 			return db.transaction((tx) => {
 				const sourceMeta =
@@ -578,6 +581,28 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 							.run();
 						break;
 					}
+					case 'permission_request': {
+						tx.insert(schema.permissionRequestEvents)
+							.values({
+								event_id: eventId,
+								request_id: event.requestId,
+								tool_call: event.toolCall,
+								options: event.options,
+							})
+							.run();
+						break;
+					}
+					case 'permission_resolved': {
+						tx.insert(schema.permissionResolvedEvents)
+							.values({
+								event_id: eventId,
+								request_id: event.requestId,
+								outcome: event.outcome,
+								option_id: event.optionId ?? null,
+							})
+							.run();
+						break;
+					}
 					default:
 						assertAllVariantsPersisted(event);
 				}
@@ -589,7 +614,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		const publishEvent = (
 			internalJobId: number,
 			jobId: string,
-			event: SessionUpdate,
+			event: JobUpdate,
 		): void => {
 			const inserted = insertEvent(internalJobId, event);
 			if (!inserted.inserted) return;
@@ -671,6 +696,14 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					schema.sessionMessageChunkEvents,
 					eq(schema.events.id, schema.sessionMessageChunkEvents.event_id),
 				)
+				.leftJoin(
+					schema.permissionRequestEvents,
+					eq(schema.events.id, schema.permissionRequestEvents.event_id),
+				)
+				.leftJoin(
+					schema.permissionResolvedEvents,
+					eq(schema.events.id, schema.permissionResolvedEvents.event_id),
+				)
 				.where(
 					and(eq(schema.events.job_id, jobId), gt(schema.events.id, sinceId)),
 				)
@@ -721,6 +754,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 						subagent_update_events: row.subagent_update_events,
 						session_message_events: row.session_message_events,
 						session_message_chunk_events: row.session_message_chunk_events,
+						permission_request_events: row.permission_request_events,
+						permission_resolved_events: row.permission_resolved_events,
 					},
 				);
 				return {
@@ -1002,7 +1037,18 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					);
 				};
 
-				const closeResources = Effect.sync(() => {
+				const closeResources = Effect.gen(function* () {
+					// Resolved before the sentinel so stream consumers see the resolution.
+					yield* permissionRequests
+						.cancelJob(input.reservation.jobId)
+						.pipe(
+							Effect.catchCause((cause) =>
+								Effect.logError(
+									`Could not cancel the permission requests of job ${input.reservation.jobId}`,
+									cause,
+								),
+							),
+						);
 					closingJobs.delete(input.reservation.jobId);
 					liveEmitters.delete(input.reservation.jobId);
 					liveFibers.delete(input.reservation.jobId);
@@ -1068,12 +1114,29 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					model: input.reservation.model,
 					onSessionModel,
 					reasoningEffort: input.reservation.reasoningEffort,
-					mode: input.reservation.agentTarget,
+					mode: input.reservation.session.mode ?? input.reservation.agentTarget,
 					sessionId: harnessSessionId,
 					cwd: input.reservation.cwd,
 					onSessionId,
 					onEvent,
 					onPromptDispatch: input.onPromptDispatch,
+					requestPermission:
+						input.reservation.session.permission_mode === 'ask'
+							? (params, signal) =>
+									Effect.runPromise(
+										permissionRequests.ask({
+											jobId: input.reservation.jobId,
+											params,
+											signal,
+											publish: (event) =>
+												publishEvent(
+													input.reservation.internalId,
+													input.reservation.jobId,
+													event,
+												),
+										}),
+									)
+							: undefined,
 				});
 
 				const fiber = yield* Effect.forkDetach(
@@ -1584,7 +1647,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			jobId: string,
 			listener: (
 				payload:
-					| { type: 'event'; event: SessionUpdate; sequence: number }
+					| { type: 'event'; event: JobUpdate; sequence: number }
 					| { type: 'terminal' }
 					| { type: 'shutdown' },
 			) => void,
@@ -1609,7 +1672,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			}
 			const subscribed = emitter;
 
-			const onEvent = (payload: { event: SessionUpdate; sequence: number }) =>
+			const onEvent = (payload: { event: JobUpdate; sequence: number }) =>
 				listener({
 					type: 'event',
 					event: payload.event,
@@ -1761,6 +1824,18 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					staleAfter: timings.staleAfter,
 					pidAlive,
 				});
+				// A crash loses the in-memory requests; a resumed turn asks anew, and
+				// a job being ended must not leave them pending. Published (not just
+				// stored) so streams see the resolution before any terminal.
+				if (!alive && !isOwnedLocally(row.job.uuid)) {
+					for (const request of permissionRequests.pending(row.job.uuid)) {
+						publishEvent(row.job.id, row.job.uuid, {
+							sessionUpdate: 'permission_resolved',
+							requestId: request.requestId,
+							outcome: 'cancelled',
+						});
+					}
+				}
 				const decision = recoveryDecision({
 					runnerAlive: alive,
 					resumeCount: row.job.resume_count,
@@ -1942,7 +2017,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			listAliases,
 			saveAlias,
 			deleteAlias,
-			readAllEvents: (jobId: string): SessionUpdate[] => {
+			readAllEvents: (jobId: string): JobUpdate[] => {
 				const job = db
 					.select({ id: schema.jobs.id })
 					.from(schema.jobs)
@@ -1950,7 +2025,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					.limit(1)
 					.get();
 				if (job === undefined) return [];
-				const events: SessionUpdate[] = [];
+				const events: JobUpdate[] = [];
 				let cursor = 0;
 				for (;;) {
 					const page = readEventsPage(job.id, cursor, 500);
@@ -2021,6 +2096,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		Layer.provide(Agents.layer),
 		Layer.provide(Db.layer),
 		Layer.provide(Worktrees.layer),
+		Layer.provide(PermissionRequests.layer),
 	);
 }
 

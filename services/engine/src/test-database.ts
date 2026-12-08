@@ -1,6 +1,9 @@
 import { Database } from 'bun:sqlite';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
+import { Effect } from 'effect';
+import { Db } from './db/client.ts';
 import * as schema from './db/schema.ts';
+import { PermissionRequests } from './permission-requests.ts';
 
 const TEST_SCHEMA = `
 CREATE TABLE alias_presets (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -16,6 +19,8 @@ CREATE TABLE sessions (
 	acp_command TEXT,
 	model TEXT,
 	reasoning_effort TEXT,
+	permission_mode TEXT NOT NULL DEFAULT 'auto-approve',
+	mode TEXT,
 	harness_session_id TEXT,
 	cwd TEXT NOT NULL,
 	origin_cwd TEXT NOT NULL,
@@ -186,6 +191,20 @@ CREATE TABLE session_message_chunk_events (
 	recipient_session_id TEXT,
 	content TEXT NOT NULL
 );
+CREATE TABLE permission_request_events (
+	event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+	request_id TEXT NOT NULL,
+	tool_call TEXT NOT NULL,
+	options TEXT NOT NULL
+);
+CREATE INDEX permission_request_events_request_id_idx ON permission_request_events (request_id);
+CREATE TABLE permission_resolved_events (
+	event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+	request_id TEXT NOT NULL,
+	outcome TEXT NOT NULL,
+	option_id TEXT
+);
+CREATE INDEX permission_resolved_events_request_id_idx ON permission_resolved_events (request_id);
 
 CREATE TABLE custom_harnesses (
 	id TEXT PRIMARY KEY,
@@ -225,4 +244,10 @@ export function connectTestDatabase(databasePath: string) {
 	const sqlite = new Database(databasePath);
 	sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 	return { sqlite, db: drizzle(sqlite, { schema }) };
+}
+
+export function createTestPermissionRequests(db: Db['Service']) {
+	return Effect.runSync(
+		PermissionRequests.make.pipe(Effect.provideService(Db, db)),
+	);
 }

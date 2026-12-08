@@ -3,11 +3,11 @@ import type {
 	ContentBlock,
 	PlanEntry,
 	SessionConfigOption,
-	SessionUpdate,
 	ToolCallContent,
 	ToolCallLocation,
 } from '@agentclientprotocol/sdk';
 import { EVENT_DEDUPE_META_KEY } from '../event-key.ts';
+import type { JobUpdate } from '../job-update.ts';
 import { fromPatchColumn } from './patch-column.ts';
 import type * as schema from './schema.ts';
 
@@ -58,12 +58,15 @@ type VariantRow = {
 	session_message_chunk_events:
 		| typeof schema.sessionMessageChunkEvents.$inferSelect
 		| null;
+	permission_request_events:
+		| typeof schema.permissionRequestEvents.$inferSelect
+		| null;
+	permission_resolved_events:
+		| typeof schema.permissionResolvedEvents.$inferSelect
+		| null;
 };
 
-export function assembleEvent(
-	event: EventRow,
-	variant: VariantRow,
-): SessionUpdate {
+export function assembleEvent(event: EventRow, variant: VariantRow): JobUpdate {
 	const visibleMetaEntries =
 		event.meta === null
 			? []
@@ -87,7 +90,7 @@ export function assembleEvent(
 				...(meta !== undefined ? { _meta: meta } : {}),
 				messageId: variant.message_id ?? undefined,
 				content: variant.content,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'tool_call':
@@ -107,7 +110,7 @@ export function assembleEvent(
 				locations: variant.locations ?? undefined,
 				rawInput: variant.raw_input ?? undefined,
 				rawOutput: variant.raw_output ?? undefined,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'plan': {
@@ -118,7 +121,7 @@ export function assembleEvent(
 				sessionUpdate: 'plan',
 				...(meta !== undefined ? { _meta: meta } : {}),
 				entries: variant.entries,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'available_commands_update': {
@@ -131,7 +134,7 @@ export function assembleEvent(
 				sessionUpdate: 'available_commands_update',
 				...(meta !== undefined ? { _meta: meta } : {}),
 				availableCommands: variant.available_commands,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'current_mode_update': {
@@ -144,7 +147,7 @@ export function assembleEvent(
 				sessionUpdate: 'current_mode_update',
 				...(meta !== undefined ? { _meta: meta } : {}),
 				currentModeId: variant.current_mode_id,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'config_option_update': {
@@ -157,7 +160,7 @@ export function assembleEvent(
 				sessionUpdate: 'config_option_update',
 				...(meta !== undefined ? { _meta: meta } : {}),
 				configOptions: variant.config_options,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'session_info_update': {
@@ -166,7 +169,7 @@ export function assembleEvent(
 				...(meta !== undefined ? { _meta: meta } : {}),
 				title: variant.title ?? undefined,
 				updatedAt: variant.updated_at ?? undefined,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'usage_update': {
@@ -182,7 +185,7 @@ export function assembleEvent(
 					variant.cost_amount !== null && variant.cost_currency !== null
 						? { amount: variant.cost_amount, currency: variant.cost_currency }
 						: undefined,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'plan_update': {
@@ -221,7 +224,7 @@ export function assembleEvent(
 				sessionUpdate: 'plan_update',
 				...(meta !== undefined ? { _meta: meta } : {}),
 				plan,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'plan_removed': {
@@ -233,7 +236,7 @@ export function assembleEvent(
 				sessionUpdate: 'plan_removed',
 				...(meta !== undefined ? { _meta: meta } : {}),
 				planId: row.plan_id,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'compaction_update': {
@@ -248,7 +251,7 @@ export function assembleEvent(
 				status: row.status,
 				summary: fromPatchColumn(row.summary),
 				error: fromPatchColumn(row.error),
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'compaction_summary_chunk': {
@@ -263,7 +266,7 @@ export function assembleEvent(
 				...(meta !== undefined ? { _meta: meta } : {}),
 				compactionId: row.compaction_id,
 				content: row.content,
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'notice': {
@@ -277,7 +280,7 @@ export function assembleEvent(
 				severity: row.severity,
 				title: row.title,
 				description: fromPatchColumn(row.description),
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'subagent_update': {
@@ -293,7 +296,7 @@ export function assembleEvent(
 				description: fromPatchColumn(row.description),
 				capabilities: fromPatchColumn(row.capabilities),
 				state: fromPatchColumn(row.state),
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'session_message': {
@@ -308,7 +311,7 @@ export function assembleEvent(
 				senderSessionId: fromPatchColumn(row.sender_session_id),
 				recipientSessionId: fromPatchColumn(row.recipient_session_id),
 				content: fromPatchColumn(row.content),
-			} as SessionUpdate;
+			} as JobUpdate;
 		}
 
 		case 'session_message_chunk': {
@@ -325,7 +328,37 @@ export function assembleEvent(
 				senderSessionId: fromPatchColumn(row.sender_session_id),
 				recipientSessionId: fromPatchColumn(row.recipient_session_id),
 				content: row.content,
-			} as SessionUpdate;
+			} as JobUpdate;
+		}
+
+		case 'permission_request': {
+			const row = variant.permission_request_events;
+			if (row === null) {
+				throw new Error(`Missing permission_request row for event ${event.id}`);
+			}
+			return {
+				sessionUpdate: 'permission_request',
+				...(meta !== undefined ? { _meta: meta } : {}),
+				requestId: row.request_id,
+				toolCall: row.tool_call,
+				options: row.options,
+			} as JobUpdate;
+		}
+
+		case 'permission_resolved': {
+			const row = variant.permission_resolved_events;
+			if (row === null) {
+				throw new Error(
+					`Missing permission_resolved row for event ${event.id}`,
+				);
+			}
+			return {
+				sessionUpdate: 'permission_resolved',
+				...(meta !== undefined ? { _meta: meta } : {}),
+				requestId: row.request_id,
+				outcome: row.outcome,
+				...(row.option_id !== null ? { optionId: row.option_id } : {}),
+			} as JobUpdate;
 		}
 
 		case 'cursor_extension': {
@@ -334,7 +367,7 @@ export function assembleEvent(
 				...(meta !== undefined ? { _meta: meta } : {}),
 				method: typeof meta?.method === 'string' ? meta.method : '',
 				params: meta?.params,
-			} as unknown as SessionUpdate;
+			} as unknown as JobUpdate;
 		}
 
 		default: {

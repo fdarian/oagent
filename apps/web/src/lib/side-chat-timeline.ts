@@ -1,4 +1,4 @@
-import type { SessionUpdate } from '@oagent/engine';
+import type { JobUpdate } from '@oagent/engine';
 import { reduceTimedEvents, type TimelinePart } from '@/lib/event-adapter.ts';
 import type { JobEventsState } from '@/lib/use-job-events.ts';
 
@@ -9,7 +9,7 @@ export type SideChatTurn = {
 	terminatedAt?: number;
 	prompt: string;
 	errorMessage?: string;
-	events: Array<{ event: SessionUpdate; createdAt: number }>;
+	events: Array<{ event: JobUpdate; createdAt: number }>;
 };
 
 export type SideChat = {

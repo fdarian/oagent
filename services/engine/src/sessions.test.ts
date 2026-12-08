@@ -7,9 +7,13 @@ import * as schema from './db/schema.ts';
 import { type Backend, type Harness, HarnessSteerError } from './harness.ts';
 import { HarnessRegistry } from './harness-registry.ts';
 import { Jobs } from './jobs.ts';
+import { PermissionRequests } from './permission-requests.ts';
 import { Sessions } from './sessions.ts';
 import { Settings } from './settings.ts';
-import { createTestDatabase } from './test-database.ts';
+import {
+	createTestDatabase,
+	createTestPermissionRequests,
+} from './test-database.ts';
 import { WorktreeError, Worktrees } from './worktree.ts';
 
 type TestDatabase = ReturnType<typeof createTestDatabase>;
@@ -70,6 +74,10 @@ function createServices(
 		Jobs.make.pipe(
 			Effect.provideService(Scope.Scope, Effect.runSync(Scope.make())),
 			Effect.provideService(Db, dbService),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(dbService),
+			),
 			Effect.provideService(HarnessRegistry, registry),
 			Effect.provideService(Settings, settings),
 			Effect.provideService(Agents, agents),
@@ -241,6 +249,133 @@ describe('session turns', () => {
 		);
 		await Effect.runPromise(services.jobs.wait({ jobId: fork.jobId }));
 		expect(modes).toEqual(['snapshot', 'snapshot']);
+		database.sqlite.close();
+	});
+	test('session mode applies to start and send and wins over the agent target', async () => {
+		const database = createTestDatabase();
+		const modes: Array<string | undefined> = [];
+		const services = await createServices(
+			database,
+			'opencode',
+			(input) =>
+				Effect.sync(() => {
+					modes.push(input.mode);
+					input.onSessionId?.('mode-harness');
+					return {
+						sessionId: 'mode-harness',
+						text: 'done',
+						stopReason: 'end_turn',
+					};
+				}),
+			{ agentResolve: () => Effect.succeed('agent-target') },
+		);
+		const started = await Effect.runPromise(
+			services.sessions.start({
+				title: 'Mode',
+				prompt: 'one',
+				cwd: '/repo',
+				model: 'opencode:model',
+				agentType: 'configured',
+				mode: 'plan',
+			}),
+		);
+		await Effect.runPromise(services.jobs.wait({ jobId: started.jobId }));
+		const next = await Effect.runPromise(
+			services.sessions.sendMessage({
+				sessionId: started.sessionId,
+				prompt: 'two',
+			}),
+		);
+		await Effect.runPromise(services.jobs.wait({ jobId: next.jobId }));
+		expect(modes).toEqual(['plan', 'plan']);
+		database.sqlite.close();
+	});
+	test('a fork uses its own mode, not the source session mode', async () => {
+		const database = createTestDatabase();
+		const modes: Array<string | undefined> = [];
+		const services = await createServices(
+			database,
+			'opencode',
+			(input) =>
+				Effect.sync(() => {
+					modes.push(input.mode);
+					input.onSessionId?.('mode-harness');
+					return {
+						sessionId: 'mode-harness',
+						text: 'done',
+						stopReason: 'end_turn',
+					};
+				}),
+			{ forkSession: () => Effect.succeed({ sessionId: 'forked-harness' }) },
+		);
+		const source = await Effect.runPromise(
+			services.sessions.start({
+				title: 'Source',
+				prompt: 'one',
+				cwd: '/repo',
+				model: 'opencode:model',
+				mode: 'plan',
+				permission: 'ask',
+			}),
+		);
+		await Effect.runPromise(services.jobs.wait({ jobId: source.jobId }));
+		const fork = await Effect.runPromise(
+			services.sessions.start({
+				title: 'Fork',
+				prompt: 'two',
+				forkId: source.jobId,
+				model: 'opencode:model',
+			}),
+		);
+		await Effect.runPromise(services.jobs.wait({ jobId: fork.jobId }));
+		expect(modes).toEqual(['plan', undefined]);
+		const forked = await Effect.runPromise(
+			services.sessions.get({ sessionId: fork.sessionId }),
+		);
+		expect(forked.permission).toBe('auto-approve');
+		expect(forked.mode).toBeUndefined();
+		database.sqlite.close();
+	});
+	test('sessions.get returns permission and mode with defaults', async () => {
+		const database = createTestDatabase();
+		const services = await createServices(database, 'opencode', (input) =>
+			Effect.sync(() => {
+				input.onSessionId?.('get-harness');
+				return {
+					sessionId: 'get-harness',
+					text: 'done',
+					stopReason: 'end_turn',
+				};
+			}),
+		);
+		const plain = await Effect.runPromise(
+			services.sessions.start({
+				title: 'Plain',
+				prompt: 'one',
+				cwd: '/repo',
+				model: 'opencode:model',
+			}),
+		);
+		const custom = await Effect.runPromise(
+			services.sessions.start({
+				title: 'Custom',
+				prompt: 'one',
+				cwd: '/repo',
+				model: 'opencode:model',
+				permission: 'ask',
+				mode: 'plan',
+			}),
+		);
+		const plainInfo = await Effect.runPromise(
+			services.sessions.get({ sessionId: plain.sessionId }),
+		);
+		const customInfo = await Effect.runPromise(
+			services.sessions.get({ sessionId: custom.sessionId }),
+		);
+		expect(plainInfo.permission).toBe('auto-approve');
+		expect(plainInfo.mode).toBeUndefined();
+		expect(customInfo.permission).toBe('ask');
+		expect(customInfo.mode).toBe('plan');
 		database.sqlite.close();
 	});
 	test('continues an inline agent without a DB definition', async () => {

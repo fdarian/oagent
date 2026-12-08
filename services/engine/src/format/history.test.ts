@@ -189,6 +189,20 @@ describe('formatHistory turn view', () => {
 					},
 					{ type: 'user', text: 'Also update the docs' },
 					{ type: 'notice', severity: 'warning', title: 'Rate limited' },
+					{ type: 'permission_request', requestId: 'r1', title: 'Run rm' },
+					{ type: 'permission_request', requestId: 'r2', title: null },
+					{
+						type: 'permission_resolved',
+						requestId: 'r1',
+						outcome: 'selected',
+						optionId: 'allow',
+					},
+					{
+						type: 'permission_resolved',
+						requestId: 'r2',
+						outcome: 'cancelled',
+						optionId: null,
+					},
 				],
 			},
 		});
@@ -212,6 +226,10 @@ describe('formatHistory turn view', () => {
 				'- [ ] Test',
 				'[user] Also update the docs',
 				'[notice warning] Rate limited',
+				'[permission requested] Run rm (r1)',
+				'[permission requested] tool call (r2)',
+				'[permission selected: allow] (r1)',
+				'[permission cancelled] (r2)',
 				'[result] running',
 			].join('\n'),
 		);

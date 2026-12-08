@@ -19,6 +19,7 @@ import { createIdleTracker, IdleExit, trackResponseBody } from './idle.ts';
 import { Jobs } from './jobs.ts';
 import { registerTools } from './mcp/register-tools.ts';
 import { formatMcpInstructions } from './mcp/tools/start.ts';
+import { PermissionRequests } from './permission-requests.ts';
 import { createEngineHandler } from './rpc/handler.ts';
 import type { EngineServices } from './rpc/router.ts';
 import { SessionCosts } from './session-costs.ts';
@@ -370,6 +371,7 @@ export class Engine extends Context.Service<Engine>()('engine', {
 }) {
 	static readonly layer = Layer.effect(Engine, Engine.make).pipe(
 		Layer.provide(Jobs.layer),
+		Layer.provide(PermissionRequests.layer),
 		Layer.provide(AliasPresets.layer),
 		Layer.provide(Sessions.layer),
 		Layer.provide(SessionCosts.layer),

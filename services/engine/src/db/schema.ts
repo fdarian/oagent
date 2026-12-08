@@ -1,10 +1,12 @@
 import type {
 	AvailableCommand,
 	ContentBlock,
+	PermissionOption,
 	PlanEntry,
 	SessionConfigOption,
 	ToolCallContent,
 	ToolCallLocation,
+	ToolCallUpdate,
 } from '@agentclientprotocol/sdk';
 import { sql } from 'drizzle-orm';
 import {
@@ -30,6 +32,10 @@ export const sessions = sqliteTable(
 		}>(),
 		model: text(),
 		reasoning_effort: text(),
+		permission_mode: text({ enum: ['auto-approve', 'ask'] })
+			.notNull()
+			.default('auto-approve'),
+		mode: text(),
 		harness_session_id: text(),
 		cwd: text().notNull(),
 		origin_cwd: text().notNull(),
@@ -167,6 +173,8 @@ export const events = sqliteTable(
 				'session_message',
 				'session_message_chunk',
 				'cursor_extension',
+				'permission_request',
+				'permission_resolved',
 			],
 		}).notNull(),
 		meta: text({ mode: 'json' }).$type<Record<string, unknown> | null>(),
@@ -351,6 +359,38 @@ export const sessionMessageChunkEvents = sqliteTable(
 		recipient_session_id: text(),
 		content: text({ mode: 'json' }).$type<ContentBlock>().notNull(),
 	},
+);
+
+export const permissionRequestEvents = sqliteTable(
+	'permission_request_events',
+	{
+		event_id: integer({ mode: 'number' })
+			.primaryKey()
+			.references(() => events.id, { onDelete: 'cascade' }),
+		request_id: text().notNull(),
+		tool_call: text({ mode: 'json' }).$type<ToolCallUpdate>().notNull(),
+		options: text({ mode: 'json' }).$type<PermissionOption[]>().notNull(),
+	},
+	(table) => [
+		index('permission_request_events_request_id_idx').on(table.request_id),
+	],
+);
+
+export const permissionResolvedEvents = sqliteTable(
+	'permission_resolved_events',
+	{
+		event_id: integer({ mode: 'number' })
+			.primaryKey()
+			.references(() => events.id, { onDelete: 'cascade' }),
+		request_id: text().notNull(),
+		outcome: text({
+			enum: ['selected', 'rejected', 'cancelled'],
+		}).notNull(),
+		option_id: text(),
+	},
+	(table) => [
+		index('permission_resolved_events_request_id_idx').on(table.request_id),
+	],
 );
 
 export const modelAliases = sqliteTable(

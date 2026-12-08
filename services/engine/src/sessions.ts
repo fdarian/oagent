@@ -30,6 +30,7 @@ import { JobStartError, Jobs } from './jobs.ts';
 import { type WorktreeRequest, Worktrees } from './worktree.ts';
 
 type SessionRow = typeof schema.sessions.$inferSelect;
+type PermissionMode = SessionRow['permission_mode'];
 type JobRow = typeof schema.jobs.$inferSelect;
 
 export class SessionNotFound extends Schema.TaggedError<SessionNotFound>()(
@@ -166,6 +167,8 @@ type StartInput = {
 	agentType?: string;
 	agent?: import('./agents.ts').AgentDefinition;
 	forkId?: string;
+	permission?: PermissionMode;
+	mode?: string;
 	acp?: AcpCommand;
 	worktree?: WorktreeRequest;
 };
@@ -183,6 +186,8 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 			backend: HarnessId;
 			acpCommand?: AcpCommand;
 			harnessSessionId?: string;
+			permission?: PermissionMode;
+			mode?: string;
 			cwd: string;
 			originCwd: string;
 			worktreePath?: string;
@@ -205,6 +210,8 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 											args: [...input.acpCommand.args],
 										},
 							harness_session_id: input.harnessSessionId,
+							permission_mode: input.permission,
+							mode: input.mode,
 							cwd: input.cwd,
 							origin_cwd: input.originCwd,
 							worktree_path: input.worktreePath,
@@ -524,6 +531,8 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 					backend,
 					acpCommand,
 					harnessSessionId: fork?.harnessSessionId,
+					permission: input.permission,
+					mode: input.mode,
 					cwd,
 					originCwd:
 						fork === undefined || input.cwd !== undefined
@@ -945,6 +954,8 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 					createdAt: session.created_at.getTime(),
 					backend: session.backend,
 					acpCommand: session.acp_command ?? undefined,
+					permission: session.permission_mode,
+					mode: session.mode ?? undefined,
 					model: session.model ?? last?.model,
 					supportsModelSwitch: harnessRegistry.supportsModelSwitch(
 						session.backend,

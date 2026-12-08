@@ -8,6 +8,9 @@
  * Set `TEST_ACP_MODEL_CONFIG_ID=x` to name that option `x` instead of `model`;
  * setting `model` then fails like an adapter rejecting an unknown option.
  * Set `TEST_ACP_FORK=1` to advertise `session/fork` and `session/load`.
+ * A prompt with the text `request-permission` asks the client for permission
+ * (options `allow` as allow_once, `reject` as reject_once) and replies
+ * `permission: selected <optionId>` or `permission: cancelled`.
  */
 import {
 	AgentSideConnection,
@@ -112,6 +115,30 @@ new AgentSideConnection(
 				await steered.promise;
 				inFlight.delete(params.sessionId);
 				cancelInFlight.delete(params.sessionId);
+				return { stopReason: 'end_turn' };
+			}
+			if (first?.type === 'text' && first.text === 'request-permission') {
+				const response = await conn.requestPermission({
+					sessionId: params.sessionId,
+					toolCall: { toolCallId: 'tool-1', title: 'Run ls', kind: 'execute' },
+					options: [
+						{ optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+						{ optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+					],
+				});
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						content: {
+							type: 'text',
+							text:
+								response.outcome.outcome === 'selected'
+									? `permission: selected ${response.outcome.optionId}`
+									: 'permission: cancelled',
+						},
+					},
+				});
 				return { stopReason: 'end_turn' };
 			}
 			await conn.sessionUpdate({

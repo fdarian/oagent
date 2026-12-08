@@ -313,6 +313,58 @@ describe('ACP turn recovery', () => {
 		expect(busyChecks).toBe(2);
 	});
 
+	test('does not count time spent waiting on a permission answer as a stall', async () => {
+		const first = createTestConnection({
+			prompt: () =>
+				new Promise<Awaited<ReturnType<ClientSideConnection['prompt']>>>(
+					() => {},
+				),
+		});
+		const second = createTestConnection({
+			prompt: async () => ({ stopReason: 'end_turn' }),
+		});
+		let awaitingPermission = true;
+		let busyChecks = 0;
+		let reconnects = 0;
+
+		const resultPromise = Effect.runPromise(
+			runAcpTurn(
+				{
+					...first.env,
+					hasInFlightPermissions: () => awaitingPermission,
+					createConnection: () => {
+						reconnects += 1;
+						return Effect.succeed(second.env);
+					},
+				},
+				{
+					prompt: 'continue',
+					cwd: '/tmp',
+					sessionId: 'ses_existing',
+					skipModelSet: true,
+					recovery: {
+						stallTimeoutMs: 20,
+						pollIntervalMs: 1,
+						maxRetries: 2,
+						isSessionBusy: () => {
+							busyChecks += 1;
+							return Effect.succeed(busyChecks === 1);
+						},
+						isTurnComplete: () => Effect.succeed({ complete: true }),
+					},
+				},
+			),
+		);
+
+		await Bun.sleep(200);
+		expect(busyChecks).toBe(0);
+		expect(reconnects).toBe(0);
+
+		awaitingPermission = false;
+		await resultPromise;
+		expect(reconnects).toBe(1);
+	});
+
 	describe('interrupted turns', () => {
 		const idleRecovery = (
 			isTurnComplete: () => Effect.Effect<TurnCompletion, never>,
