@@ -229,6 +229,11 @@ function makeOagent(options: OagentOptions = {}) {
 				get: (jobId: string) =>
 					call((signal) => rpc.jobs.get({ jobId }, { signal })),
 				wait: waitForJob,
+				/**
+				 * The stream reconnects internally from the last delivered event; a
+				 * caller that re-subscribes itself (e.g. after the stream fails) must
+				 * pass `{ after: lastHandledSequence }` to avoid replay.
+				 */
 				events: (
 					jobId: string,
 					eventsOptions?: JobEventsOptions,
