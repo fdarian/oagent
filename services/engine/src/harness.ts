@@ -1,4 +1,6 @@
+import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { type Effect, Schema } from 'effect';
+import type { Scope } from 'effect/Scope';
 import type {
 	AcpAgent,
 	AcpForkNotSupportedError,
@@ -120,6 +122,36 @@ export class HarnessSteerError extends Schema.TaggedError<HarnessSteerError>()(
 	},
 ) {}
 
+/** The harness cannot watch the session; the session itself is unaffected. */
+export class HarnessWatchError extends Schema.TaggedError<HarnessWatchError>()(
+	'HarnessWatchError',
+	{
+		code: Schema.Literals(['INVALID_HARNESS_METADATA', 'CONNECTION_FAILED']),
+		message: Schema.String,
+		cause: Schema.Defect(),
+	},
+) {}
+
+/** Receives one turn the harness runs without being asked to. */
+export type UnsolicitedTurnSink = {
+	/** More of the message that started the turn, before any output. */
+	appendPrompt: (text: string) => void;
+	event: (update: SessionUpdate) => void;
+	end: (result: { text: string; stopReason: string }) => void;
+};
+
+/** Called when an unsolicited turn starts, with the message that started it. */
+export type UnsolicitedTurnHandler = (start: {
+	prompt: string;
+}) => UnsolicitedTurnSink;
+
+export type HarnessWatchSession = (input: {
+	harnessSessionId: string;
+	harnessMetadata: unknown;
+	onHarnessMetadata: (metadata: unknown) => void;
+	onTurn: UnsolicitedTurnHandler;
+}) => Effect.Effect<void, HarnessWatchError, Scope>;
+
 export type HarnessError =
 	| AcpForkNotSupportedError
 	| AcpSessionError
@@ -228,6 +260,13 @@ export type Harness = {
 	check: () => Effect.Effect<HarnessCheckResult, never, never>;
 	auth?: HarnessAuth;
 	steer?: HarnessSteer;
+	/**
+	 * Reports turns a person drives outside oagent while the session's process
+	 * is alive. Holds that process for as long as the scope is open and
+	 * completes when it goes away; a session the harness has nothing to watch
+	 * for completes at once.
+	 */
+	watchSession?: HarnessWatchSession;
 	forkSession?: HarnessForkSession;
 	forkSessionBefore?: HarnessForkSessionBefore;
 	getLatestMessageId?: (

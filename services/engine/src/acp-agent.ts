@@ -76,6 +76,11 @@ type AcpConnection = {
 		fn: (e: SessionUpdate) => void,
 		requestPermission?: AcpPermissionHandler,
 	) => () => void;
+	/** Receives a session's updates only while no turn listener is registered for it. */
+	registerIdleListener: (
+		sessionId: string,
+		fn: (e: SessionUpdate) => void,
+	) => () => void;
 	extNotificationHandlers: Map<
 		string,
 		(method: string, params: unknown) => void
@@ -362,6 +367,7 @@ export function createAcpConnection(
 				: wireStream;
 
 		const listeners = new Map<string, (e: SessionUpdate) => void>();
+		const idleListeners = new Map<string, (e: SessionUpdate) => void>();
 		const cancelledSessions = new Set<string>();
 		/** One per registering turn, so a finished turn never touches the next one's. */
 		type PermissionRegistration = {
@@ -375,8 +381,8 @@ export function createAcpConnection(
 		 * auto-approved.
 		 */
 		const askSessions = new Set<string>();
-		const subagents = new NativeSubagentRouter((sessionId) =>
-			listeners.has(sessionId),
+		const subagents = new NativeSubagentRouter(
+			(sessionId) => listeners.has(sessionId) || idleListeners.has(sessionId),
 		);
 		const extNotificationHandlers = new Map<
 			string,
@@ -440,12 +446,25 @@ export function createAcpConnection(
 			};
 		};
 
+		const registerIdleListener = (
+			sessionId: string,
+			fn: (e: SessionUpdate) => void,
+		) => {
+			idleListeners.set(sessionId, fn);
+			return () => {
+				if (idleListeners.get(sessionId) === fn) idleListeners.delete(sessionId);
+			};
+		};
+
 		const conn = new ClientSideConnection(
 			(): Client => ({
 				sessionUpdate: async (params) => {
 					const routed = subagents.route(params.sessionId, params.update);
 					if (routed === undefined) return;
-					listeners.get(routed.rootSessionId)?.(routed.update);
+					const listener =
+						listeners.get(routed.rootSessionId) ??
+						idleListeners.get(routed.rootSessionId);
+					listener?.(routed.update);
 				},
 				requestPermission: async (params) => {
 					const rootSessionId = subagents.rootOf(params.sessionId);
@@ -531,6 +550,7 @@ export function createAcpConnection(
 		return {
 			conn,
 			registerListener,
+			registerIdleListener,
 			extNotificationHandlers,
 			agentInfo,
 			agentCapabilities: initializeResponse.agentCapabilities,
@@ -603,6 +623,32 @@ export function checkAcpConnection(
 	);
 }
 
+/**
+ * The text of an ACP turn's final answer: agent text after the last tool call,
+ * leaving out subagent output.
+ */
+export function createTurnTextBuffer() {
+	let buffer = '';
+	let afterToolCall = false;
+	return {
+		observe: (update: SessionUpdate) => {
+			if (isSubagentUpdate(update)) return;
+			if (update.sessionUpdate === 'tool_call') afterToolCall = true;
+			if (
+				update.sessionUpdate === 'agent_message_chunk' &&
+				update.content.type === 'text'
+			) {
+				if (afterToolCall) {
+					buffer = '';
+					afterToolCall = false;
+				}
+				buffer += update.content.text;
+			}
+		},
+		text: () => buffer,
+	};
+}
+
 /** Whether the update came from a subagent, by native session or by its tool call. */
 function isSubagentUpdate(update: SessionUpdate): boolean {
 	const meta = update._meta;
@@ -654,7 +700,7 @@ export function runAcpTurn(
 ) {
 	return Effect.scoped(
 		Effect.gen(function* () {
-			const turnState = { buffer: '', afterToolCall: false };
+			const turnText = createTurnTextBuffer();
 			const recoveryController = yield* createAcpTurnRecovery({
 				env,
 				cwd: input.cwd,
@@ -663,21 +709,7 @@ export function runAcpTurn(
 				recovery: input.recovery,
 				onEvent: (update) => {
 					if (input.onEvent !== undefined) input.onEvent(update);
-					// Subagent output must not become the turn's result text.
-					if (isSubagentUpdate(update)) return;
-					if (update.sessionUpdate === 'tool_call') {
-						turnState.afterToolCall = true;
-					}
-					if (
-						update.sessionUpdate === 'agent_message_chunk' &&
-						update.content.type === 'text'
-					) {
-						if (turnState.afterToolCall) {
-							turnState.buffer = '';
-							turnState.afterToolCall = false;
-						}
-						turnState.buffer += update.content.text;
-					}
+					turnText.observe(update);
 				},
 				onExtensionEvent: input.onExtensionEvent,
 				requestPermission: input.requestPermission,
@@ -836,7 +868,7 @@ export function runAcpTurn(
 			const completed = yield* turn;
 			return {
 				sessionId: completed.sessionResult.sessionId,
-				text: turnState.buffer,
+				text: turnText.text(),
 				stopReason: completed.response.stopReason,
 			};
 		}),
@@ -966,6 +998,28 @@ export function makeAcpAgent(config: AcpAgentConfig) {
 					);
 				}),
 			);
+
+		/**
+		 * Delivers updates of a session between turns, and keeps the adapter
+		 * process alive while the caller's scope is open. A running turn's listener
+		 * takes precedence; this one is the fallback. The session must already be
+		 * loaded on the current connection (a turn just ran on it): a respawned
+		 * adapter forwards nothing for a session it has not loaded. Completes when
+		 * the connection closes.
+		 */
+		const watchSession = (input: {
+			sessionId: string;
+			onUpdate: (update: SessionUpdate) => void;
+		}): Effect.Effect<void, AcpSessionError, Scope> =>
+			Effect.gen(function* () {
+				const env = yield* RcRef.get(connectionRef);
+				const unregister = env.registerIdleListener(
+					input.sessionId,
+					input.onUpdate,
+				);
+				yield* Effect.addFinalizer(() => Effect.sync(unregister));
+				yield* Effect.promise(() => env.conn.closed);
+			});
 
 		const steer = (input: { sessionId: string; text: string }) =>
 			Effect.gen(function* () {
@@ -1110,6 +1164,7 @@ export function makeAcpAgent(config: AcpAgentConfig) {
 
 		return {
 			runTurn,
+			watchSession,
 			steer,
 			forkSession,
 			listModels,

@@ -1,4 +1,7 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import { createTurnTextBuffer } from './acp-agent.ts';
+import type { ClaudeCodeSessionMetadata } from './claude-code-metadata.ts';
+import type { UnsolicitedTurnHandler, UnsolicitedTurnSink } from './harness.ts';
 
 export const REMOTE_CONTROL_META_KEY = 'oagent/remote-control';
 export const REMOTE_HUMAN_META_KEY = 'oagent/remote-human';
@@ -89,5 +92,129 @@ export function annotateRemoteHumanUpdate(
 	return {
 		...update,
 		_meta: { ...update._meta, [REMOTE_HUMAN_META_KEY]: true },
+	};
+}
+
+/** The metadata after `announcement`, or undefined when it changes nothing. */
+const withAnnouncement = (
+	metadata: ClaudeCodeSessionMetadata,
+	announcement: RemoteControlAnnouncement,
+): ClaudeCodeSessionMetadata | undefined => {
+	if (announcement.kind === 'connected') {
+		if (
+			metadata.remoteControlUrl === announcement.url &&
+			metadata.remoteControlError === undefined
+		) {
+			return undefined;
+		}
+		return {
+			remoteControl: metadata.remoteControl,
+			remoteControlUrl: announcement.url,
+		};
+	}
+	if (metadata.remoteControlError === announcement.error) return undefined;
+	return {
+		...metadata,
+		remoteControlError: announcement.error,
+	};
+};
+
+/**
+ * Applies Remote Control annotations to a Remote Control session's updates and
+ * records the URL or error an announcement reports through `onHarnessMetadata`.
+ */
+export function createRemoteControlTracker(input: {
+	metadata: ClaudeCodeSessionMetadata;
+	onHarnessMetadata?: (metadata: unknown) => void;
+}) {
+	let known = input.metadata;
+	const announcementTexts: string[] = [];
+	return {
+		annotate: (update: SessionUpdate): SessionUpdate => {
+			if (update.sessionUpdate === 'user_message_chunk') {
+				return annotateRemoteHumanUpdate(update);
+			}
+			const announcement = remoteControlAnnouncementOf(update);
+			if (announcement === undefined) return update;
+			if (
+				update.sessionUpdate === 'agent_message_chunk' &&
+				update.content.type === 'text'
+			) {
+				announcementTexts.push(update.content.text);
+			}
+			const next = withAnnouncement(known, announcement);
+			if (next !== undefined) {
+				known = next;
+				input.onHarnessMetadata?.(next);
+			}
+			return annotateRemoteControlUpdate(update, announcement);
+		},
+		/** `text` without the announcements this tracker has seen. */
+		withoutAnnouncements: (text: string) =>
+			announcementTexts.reduce(
+				(remaining, announcement) => remaining.replace(announcement, ''),
+				text,
+			),
+	};
+}
+
+type OpenRemoteTurn = {
+	sink: UnsolicitedTurnSink;
+	/** Still collecting the human's message: nothing but user chunks has arrived. */
+	promptOpen: boolean;
+	text: ReturnType<typeof createTurnTextBuffer>;
+};
+
+/**
+ * Splits the updates of a Remote Control session between oagent turns into the
+ * turns a person drives from claude.ai. The adapter forwards such a turn as
+ * the human's live `user_message_chunk`, the agent's updates, and a closing
+ * `usage_update` carrying `cost` (`_meta['_claude/origin']` names who drove
+ * it), as it does for any turn.
+ */
+export function createRemoteTurnSegmenter(input: {
+	metadata: ClaudeCodeSessionMetadata;
+	onHarnessMetadata: (metadata: unknown) => void;
+	onTurn: UnsolicitedTurnHandler;
+}): (update: SessionUpdate) => void {
+	const tracker = createRemoteControlTracker({
+		metadata: input.metadata,
+		onHarnessMetadata: input.onHarnessMetadata,
+	});
+	let turn: OpenRemoteTurn | undefined;
+	return (update) => {
+		if (turn === undefined) {
+			if (update.sessionUpdate !== 'user_message_chunk') {
+				// Outside a turn there is nothing to record, but an announcement can
+				// still carry a new URL.
+				tracker.annotate(update);
+				return;
+			}
+			const first = update.content;
+			turn = {
+				sink: input.onTurn({ prompt: first.type === 'text' ? first.text : '' }),
+				promptOpen: first.type === 'text',
+				text: createTurnTextBuffer(),
+			};
+			if (first.type !== 'text') turn.sink.event(tracker.annotate(update));
+			return;
+		}
+		if (update.sessionUpdate === 'user_message_chunk') {
+			if (turn.promptOpen && update.content.type === 'text') {
+				turn.sink.appendPrompt(update.content.text);
+				return;
+			}
+		}
+		turn.promptOpen = false;
+		turn.text.observe(update);
+		turn.sink.event(tracker.annotate(update));
+		if (update.sessionUpdate !== 'usage_update') return;
+		if (update.cost === undefined || update.cost === null) return;
+		const finished = turn;
+		turn = undefined;
+		finished.sink.end({
+			text: tracker.withoutAnnouncements(finished.text.text()),
+			stopReason: 'end_turn',
+		});
 	};
 }

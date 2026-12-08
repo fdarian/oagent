@@ -54,6 +54,7 @@ describe('Pi ACP backend', () => {
 					},
 					listModels: () =>
 						Effect.succeed([{ id: 'provider/model', label: 'Model label' }]),
+					watchSession: () => Effect.die('Unexpected watch'),
 					steer: () => Effect.die('Unexpected steer'),
 					forkSession: () => Effect.die('Unexpected fork'),
 					listSessionCatalog: () => Effect.die('Unexpected mode catalog'),

@@ -1,17 +1,12 @@
 import { Context, Effect, Layer } from 'effect';
-import { AcpTurnFailed } from './acp-agent.ts';
+import { AcpAgent, AcpTurnFailed } from './acp-agent.ts';
 import { makeAcpAdapterHarness } from './acp-harness.ts';
+import { decodeClaudeCodeMetadata } from './claude-code-metadata.ts';
 import {
-	type ClaudeCodeSessionMetadata,
-	decodeClaudeCodeMetadata,
-} from './claude-code-metadata.ts';
-import {
-	annotateRemoteControlUpdate,
-	annotateRemoteHumanUpdate,
-	type RemoteControlAnnouncement,
-	remoteControlAnnouncementOf,
+	createRemoteControlTracker,
+	createRemoteTurnSegmenter,
 } from './claude-remote-control.ts';
-import type { Harness } from './harness.ts';
+import { type Harness, HarnessWatchError } from './harness.ts';
 import { Settings } from './settings.ts';
 
 const adapter = makeAcpAdapterHarness({
@@ -30,30 +25,6 @@ const adapter = makeAcpAdapterHarness({
 });
 
 type RunTurn = Harness['runTurn'];
-
-/** The metadata after `announcement`, or undefined when it changes nothing. */
-const withAnnouncement = (
-	metadata: ClaudeCodeSessionMetadata,
-	announcement: RemoteControlAnnouncement,
-): ClaudeCodeSessionMetadata | undefined => {
-	if (announcement.kind === 'connected') {
-		if (
-			metadata.remoteControlUrl === announcement.url &&
-			metadata.remoteControlError === undefined
-		) {
-			return undefined;
-		}
-		return {
-			remoteControl: metadata.remoteControl,
-			remoteControlUrl: announcement.url,
-		};
-	}
-	if (metadata.remoteControlError === announcement.error) return undefined;
-	return {
-		...metadata,
-		remoteControlError: announcement.error,
-	};
-};
 
 /**
  * Sends the Claude Code `_meta` the session's stored options call for and
@@ -75,8 +46,10 @@ export const withClaudeCodeOptions =
 						}),
 				),
 			);
-			let known = metadata;
-			const announcementTexts: string[] = [];
+			const tracker = createRemoteControlTracker({
+				metadata,
+				onHarnessMetadata: input.onHarnessMetadata,
+			});
 			const onEvent = input.onEvent;
 			const result = yield* runTurn({
 				...input,
@@ -92,36 +65,55 @@ export const withClaudeCodeOptions =
 				},
 				onEvent: !metadata.remoteControl
 					? onEvent
-					: (update) => {
-							if (update.sessionUpdate === 'user_message_chunk') {
-								onEvent?.(annotateRemoteHumanUpdate(update));
-								return;
-							}
-							const announcement = remoteControlAnnouncementOf(update);
-							if (announcement === undefined) {
-								onEvent?.(update);
-								return;
-							}
-							if (
-								update.sessionUpdate === 'agent_message_chunk' &&
-								update.content.type === 'text'
-							) {
-								announcementTexts.push(update.content.text);
-							}
-							onEvent?.(annotateRemoteControlUpdate(update, announcement));
-							const next = withAnnouncement(known, announcement);
-							if (next === undefined) return;
-							known = next;
-							input.onHarnessMetadata?.(next);
-						},
+					: (update) => onEvent?.(tracker.annotate(update)),
 			});
 			return {
 				...result,
-				text: announcementTexts.reduce(
-					(text, announcement) => text.replace(announcement, ''),
-					result.text,
-				),
+				text: tracker.withoutAnnouncements(result.text),
 			};
+		});
+
+/**
+ * Turns the updates of a Remote Control session between oagent turns into the
+ * turns a person drives from claude.ai; a session without Remote Control has
+ * nothing to watch.
+ */
+const withRemoteTurnWatching =
+	(acpAgent: AcpAgent['Service']): NonNullable<Harness['watchSession']> =>
+	(input) =>
+		Effect.gen(function* () {
+			const metadata = yield* decodeClaudeCodeMetadata(
+				input.harnessMetadata === undefined ? null : input.harnessMetadata,
+			).pipe(
+				Effect.mapError(
+					(cause) =>
+						new HarnessWatchError({
+							code: 'INVALID_HARNESS_METADATA',
+							message: `The session's Claude Code options are invalid: ${cause.message}`,
+							cause,
+						}),
+				),
+			);
+			if (!metadata.remoteControl) return;
+			yield* acpAgent
+				.watchSession({
+					sessionId: input.harnessSessionId,
+					onUpdate: createRemoteTurnSegmenter({
+						metadata,
+						onHarnessMetadata: input.onHarnessMetadata,
+						onTurn: input.onTurn,
+					}),
+				})
+				.pipe(
+					Effect.mapError(
+						(cause) =>
+							new HarnessWatchError({
+								code: 'CONNECTION_FAILED',
+								message: cause.message,
+								cause,
+							}),
+					),
+				);
 		});
 
 export const getClaudeBinary = adapter.getBinary;
@@ -130,12 +122,15 @@ export const createClaudeAcpConfig = adapter.createConfig;
 export const getClaudeConfigOptions = adapter.getConfigOptions;
 
 export class Claude extends Context.Service<Claude>()('oagent/Claude', {
-	make: adapter.make.pipe(
-		Effect.map((harness) => ({
+	make: Effect.gen(function* () {
+		const harness = yield* adapter.make;
+		const acpAgent = yield* AcpAgent;
+		return {
 			...harness,
 			runTurn: withClaudeCodeOptions(harness.runTurn),
-		})),
-	),
+			watchSession: withRemoteTurnWatching(acpAgent),
+		};
+	}),
 }) {
 	/** Everything but the `Settings` it reads, so tests can supply their own. */
 	static readonly layerWithoutSettings = Layer.effect(Claude, Claude.make).pipe(
