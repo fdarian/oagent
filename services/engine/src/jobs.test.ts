@@ -1563,3 +1563,324 @@ describe('permission requests at startup', () => {
 		database.sqlite.close();
 	});
 });
+
+describe('external jobs', () => {
+	const setup = () => {
+		const database = createDatabase();
+		const session = insertSession(database, {
+			uuid: 'external-session',
+			title: 'External',
+			cwd: '/tmp',
+		});
+		const make = (
+			runTurn: Harness['runTurn'] = () => Effect.never,
+			timings?: typeof RecoveryTimings.Service,
+		) =>
+			Jobs.make.pipe(
+				Effect.provideService(Db, database),
+				Effect.provideService(
+					PermissionRequests,
+					createTestPermissionRequests(database),
+				),
+				Effect.provideService(
+					RecoveryTimings,
+					timings ?? {
+						heartbeatInterval: 10_000,
+						staleAfter: 45_000,
+						reconcileInterval: 15_000,
+					},
+				),
+				Effect.provideService(
+					HarnessRegistry,
+					createHarnessRegistry({
+						backend: 'opencode',
+						runTurn,
+					} as unknown as Harness),
+				),
+				Effect.provideService(Agents, {} as Agents['Service']),
+				Effect.provideService(Worktrees, {} as Worktrees['Service']),
+			);
+		const row = (jobId: string) =>
+			database.db
+				.select()
+				.from(schema.jobs)
+				.where(eq(schema.jobs.uuid, jobId))
+				.get();
+		return { database, session, make, row };
+	};
+	const chunk = (text: string) => ({
+		sessionUpdate: 'agent_message_chunk' as const,
+		messageId: `msg_${text}`,
+		content: { type: 'text' as const, text },
+	});
+
+	test('records a turn from open to finish and serves its waiters', async () => {
+		const environment = setup();
+		const changes: string[] = [];
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					jobs.subscribeJobs((change) =>
+						changes.push(`${change.type}:${change.status ?? ''}`),
+					);
+					const handle = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed ',
+						origin: 'remote',
+					});
+					const seen: string[] = [];
+					jobs.subscribe(handle.jobId, (payload) => seen.push(payload.type));
+					const waiting = yield* Effect.forkChild(
+						jobs.wait({ jobId: handle.jobId }),
+					);
+					handle.appendPrompt('on claude.ai');
+					handle.publish(chunk('answer'));
+					handle.finish({ text: 'answer', stopReason: 'end_turn' });
+					expect(handle.isOpen()).toBe(false);
+					expect(yield* Fiber.join(waiting)).toEqual({
+						status: 'done',
+						sessionId: 'external-session',
+						text: 'answer',
+						stopReason: 'end_turn',
+					});
+					expect(seen).toEqual(['event', 'terminal']);
+
+					const row = environment.row(handle.jobId);
+					expect(row).toMatchObject({
+						origin: 'remote',
+						status: 'done',
+						prompt: 'typed on claude.ai',
+					});
+					expect(jobs.readAllEvents(handle.jobId)).toEqual([chunk('answer')]);
+					expect(jobs.getJobMetadata(handle.jobId)?.origin).toBe('remote');
+				}),
+			),
+		);
+		expect(changes).toEqual(['created:', 'status:done']);
+		environment.database.sqlite.close();
+	});
+
+	test('copies the session model from its latest job', async () => {
+		const environment = setup();
+		environment.database.db
+			.insert(schema.jobs)
+			.values({
+				uuid: 'earlier',
+				status: 'done',
+				prompt: 'first',
+				model: 'test-model',
+				reasoning_effort: 'high',
+				agent_type: 'reviewer',
+				session_id: environment.session.id,
+				text: 'ok',
+			})
+			.run();
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					const handle = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed',
+						origin: 'remote',
+					});
+					expect(environment.row(handle.jobId)).toMatchObject({
+						model: 'test-model',
+						reasoning_effort: 'high',
+						agent_type: 'reviewer',
+					});
+				}),
+			),
+		);
+		environment.database.sqlite.close();
+	});
+
+	test('fails a job with the given message', async () => {
+		const environment = setup();
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					const handle = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed',
+						origin: 'remote',
+					});
+					handle.fail('connection closed');
+					expect(yield* jobs.wait({ jobId: handle.jobId })).toEqual({
+						status: 'error',
+						message: 'connection closed',
+						sessionId: 'external-session',
+					});
+					handle.finish({ text: 'late', stopReason: undefined });
+					expect(environment.row(handle.jobId)?.status).toBe('error');
+				}),
+			),
+		);
+		environment.database.sqlite.close();
+	});
+
+	test('cancel marks the job cancelled and drops later updates', async () => {
+		const environment = setup();
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					const handle = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed',
+						origin: 'remote',
+					});
+					const seen: string[] = [];
+					jobs.subscribe(handle.jobId, (payload) => seen.push(payload.type));
+					yield* jobs.cancel({ jobId: handle.jobId });
+					expect(handle.isOpen()).toBe(false);
+					handle.publish(chunk('late'));
+					handle.finish({ text: 'late', stopReason: 'end_turn' });
+					expect(environment.row(handle.jobId)?.status).toBe('cancelled');
+					expect(jobs.readAllEvents(handle.jobId)).toEqual([]);
+					expect(seen).toEqual(['terminal']);
+					// The session is free again for the next turn.
+					const next = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'again',
+						origin: 'remote',
+					});
+					expect(next.isOpen()).toBe(true);
+				}),
+			),
+		);
+		environment.database.sqlite.close();
+	});
+
+	test('conflicts with a running turn in either direction', async () => {
+		const environment = setup();
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					const started = yield* jobs.start({
+						session: environment.session,
+						prompt: 'busy',
+						model: 'opencode:test',
+					});
+					const conflict = yield* jobs
+						.openExternal({
+							session: environment.session,
+							prompt: 'typed',
+							origin: 'remote',
+						})
+						.pipe(Effect.flip);
+					expect(conflict.code).toBe('SESSION_TURN_IN_PROGRESS');
+					yield* jobs.cancel({ jobId: started.jobId });
+
+					const handle = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed',
+						origin: 'remote',
+					});
+					const blocked = yield* jobs
+						.start({
+							session: environment.session,
+							prompt: 'busy again',
+							model: 'opencode:test',
+						})
+						.pipe(Effect.flip);
+					expect(blocked).toMatchObject({
+						_tag: 'JobStartError',
+						code: 'SESSION_TURN_IN_PROGRESS',
+					});
+					const steer = yield* jobs
+						.steer(handle.jobId, 'hello')
+						.pipe(Effect.flip);
+					expect(steer).toMatchObject({
+						_tag: 'JobSteerError',
+						code: 'NOT_RUNNING',
+					});
+				}),
+			),
+		);
+		environment.database.sqlite.close();
+	});
+
+	test('an open job stays owned: its heartbeat is refreshed and recovery leaves it', async () => {
+		const environment = setup();
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make(() => Effect.never, {
+						heartbeatInterval: 20,
+						staleAfter: 60,
+						reconcileInterval: 20,
+					});
+					const handle = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed',
+						origin: 'remote',
+					});
+					yield* Effect.sleep(300);
+					expect(environment.row(handle.jobId)?.status).toBe('running');
+					handle.finish({ text: 'done', stopReason: 'end_turn' });
+				}),
+			),
+		);
+		environment.database.sqlite.close();
+	});
+
+	test('startup ends a remote turn left running by a previous engine', async () => {
+		const environment = setup();
+		environment.database.db
+			.insert(schema.jobs)
+			.values({
+				uuid: 'orphaned-remote',
+				origin: 'remote',
+				status: 'running',
+				prompt: 'typed',
+				model: 'test',
+				session_id: environment.session.id,
+				runner_pid: 999_999_999,
+				heartbeat_at: new Date(Date.now() - 3_600_000),
+			})
+			.run();
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					expect(yield* jobs.wait({ jobId: 'orphaned-remote' })).toEqual({
+						status: 'error',
+						message: 'engine restarted during a Remote Control turn',
+						sessionId: 'external-session',
+					});
+				}),
+			),
+		);
+		expect(environment.row('orphaned-remote')?.resume_count).toBe(0);
+		environment.database.sqlite.close();
+	});
+
+	test('scope shutdown leaves an open turn running and interrupted', async () => {
+		const environment = setup();
+		const events: string[] = [];
+		const handle = await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					const opened = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed',
+						origin: 'remote',
+					});
+					jobs.subscribe(opened.jobId, (payload) => events.push(payload.type));
+					return opened;
+				}),
+			),
+		);
+		const row = environment.row(handle.jobId);
+		expect(row?.status).toBe('running');
+		expect(row?.interrupted_at).toBeInstanceOf(Date);
+		expect(events).toEqual(['shutdown']);
+		expect(handle.isOpen()).toBe(false);
+		environment.database.sqlite.close();
+	});
+});
