@@ -137,6 +137,12 @@ export const start = Command.make(
 				'Base branch for the new worktree, replacing the current branch as the {{base}} template variable. Requires --worktree.',
 			),
 		),
+		claudeRemoteControl: Flag.Boolean('claude-remote-control').pipe(
+			Flag.withDefault(false),
+			Flag.withDescription(
+				'Turn on Claude Code Remote Control for this session. Only valid with a claude backend model.',
+			),
+		),
 		detach: detachFlag,
 		json: jsonFlag,
 		engineUrl: engineUrlFlag,
@@ -172,6 +178,9 @@ export const start = Command.make(
 					forkId: fork,
 					acp,
 					worktree,
+					claudeCode: options.claudeRemoteControl
+						? { remoteControl: true }
+						: undefined,
 				}),
 			);
 			yield* finishStartedTurn({

@@ -17,6 +17,7 @@ CREATE TABLE sessions (
 	title TEXT NOT NULL,
 	backend TEXT NOT NULL,
 	acp_command TEXT,
+	harness_metadata TEXT,
 	model TEXT,
 	reasoning_effort TEXT,
 	permission_mode TEXT NOT NULL DEFAULT 'auto-approve',

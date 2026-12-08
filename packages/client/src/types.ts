@@ -49,6 +49,11 @@ export type SessionStartInput = {
 	 * An unknown mode fails the first job.
 	 */
 	readonly mode?: string | undefined;
+	readonly claudeCode?:
+		| {
+				readonly remoteControl?: boolean | undefined;
+		  }
+		| undefined;
 };
 
 export type SessionStartResult = {
@@ -111,6 +116,8 @@ export type SessionInfo = {
 	acpCommand: { binary: string; args: string[] } | undefined;
 	permission: 'auto-approve' | 'ask';
 	mode: string | undefined;
+	/** Harness-owned options; decode with `ClaudeCodeSessionMetadata` for claude sessions. */
+	harnessMetadata: unknown;
 	model: string | undefined;
 	supportsModelSwitch: boolean;
 	status: JobStatus | undefined;

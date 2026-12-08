@@ -5,6 +5,7 @@ import { os } from '@orpc/server';
 import { Effect, Schema } from 'effect';
 import { Agents } from '../agents.ts';
 import { AliasPresets } from '../alias-presets.ts';
+import { ClaudeCodeOptions } from '../claude-code-metadata.ts';
 import {
 	type CustomHarnessDefinition,
 	CustomHarnesses,
@@ -372,12 +373,14 @@ const router = procedure.router({
 								base: Schema.optional(Schema.String),
 							}),
 						),
+						claudeCode: Schema.optional(ClaudeCodeOptions),
 					}),
 				),
 			)
 			.effect(function* (options) {
 				const sessions = yield* Sessions;
 				return yield* sessions.start({
+					claudeCode: options.input.claudeCode,
 					acp: options.input.acp,
 					title: options.input.title,
 					prompt: options.input.prompt,

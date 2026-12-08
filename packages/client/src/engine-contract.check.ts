@@ -1,10 +1,12 @@
 import type {
+	ClaudeCodeSessionMetadata as EngineClaudeCodeSessionMetadata,
 	JobUpdate as EngineJobUpdate,
 	PermissionRequestUpdate as EnginePermissionRequestUpdate,
 	PermissionResolvedUpdate as EnginePermissionResolvedUpdate,
 	EngineRouter,
 } from '@oagent/engine';
 import type { InferRouterInputs, InferRouterOutputs } from '@orpc/server';
+import type { ClaudeCodeSessionMetadata } from './claude-code.ts';
 import type {
 	CancelResult,
 	JobInfo,
@@ -35,6 +37,7 @@ export type EngineContract = [
 	Assert<Equal<SendResult, Outputs['sessions']['sendMessage']>>,
 	Assert<Equal<CancelResult, Outputs['sessions']['cancel']>>,
 	Assert<Equal<SessionInfo, Outputs['sessions']['get']>>,
+	Assert<Equal<ClaudeCodeSessionMetadata, EngineClaudeCodeSessionMetadata>>,
 	Assert<Equal<SessionResult, Outputs['sessions']['result']>>,
 	Assert<Equal<JobInfo | undefined, Outputs['jobs']['get']>>,
 	// `jobs.wait` also returns an inline `{ status: 'error' }` member that

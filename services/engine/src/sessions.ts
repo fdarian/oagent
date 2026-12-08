@@ -15,6 +15,10 @@ import {
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer, Schema } from 'effect';
 import { AcpForkNotSupportedError } from './acp-agent.ts';
+import {
+	type ClaudeCodeOptions,
+	claudeCodeMetadataFromOptions,
+} from './claude-code-metadata.ts';
 import { Db } from './db/client.ts';
 import * as schema from './db/schema.ts';
 import {
@@ -56,6 +60,7 @@ export class SessionStartError extends Schema.TaggedError<SessionStartError>()(
 			'ACP_WITH_FORK',
 			'ACP_WITH_MODEL_REFERENCE',
 			'INVALID_ACP',
+			'CLAUDE_CODE_OPTIONS_UNSUPPORTED',
 		]),
 		message: Schema.String,
 	},
@@ -171,6 +176,7 @@ type StartInput = {
 	mode?: string;
 	acp?: AcpCommand;
 	worktree?: WorktreeRequest;
+	claudeCode?: ClaudeCodeOptions;
 };
 
 export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
@@ -185,6 +191,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 			title: string;
 			backend: HarnessId;
 			acpCommand?: AcpCommand;
+			harnessMetadata?: unknown;
 			harnessSessionId?: string;
 			permission?: PermissionMode;
 			mode?: string;
@@ -209,6 +216,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 											binary: input.acpCommand.binary,
 											args: [...input.acpCommand.args],
 										},
+							harness_metadata: input.harnessMetadata,
 							harness_session_id: input.harnessSessionId,
 							permission_mode: input.permission,
 							mode: input.mode,
@@ -511,6 +519,12 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 					(fork === undefined || fork.model === null
 						? undefined
 						: sessionModelInput(fork.backend, fork.model));
+				if (input.claudeCode !== undefined && backend !== 'claude') {
+					return yield* new SessionStartError({
+						code: 'CLAUDE_CODE_OPTIONS_UNSUPPORTED',
+						message: `claudeCode options only apply to the claude backend, but this session uses ${backend}.`,
+					});
+				}
 				const agentType =
 					input.agent === undefined
 						? (input.agentType ?? fork?.agentType)
@@ -530,6 +544,10 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 					title: input.title,
 					backend,
 					acpCommand,
+					harnessMetadata:
+						input.claudeCode === undefined
+							? undefined
+							: claudeCodeMetadataFromOptions(input.claudeCode),
 					harnessSessionId: fork?.harnessSessionId,
 					permission: input.permission,
 					mode: input.mode,
@@ -947,6 +965,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 				const session = yield* findSession(input.sessionId);
 				const rootJobs = jobs.listForSession(session.id);
 				const last = rootJobs[rootJobs.length - 1];
+				const harnessMetadata: unknown = session.harness_metadata ?? null;
 				return {
 					id: session.uuid,
 					title: session.title,
@@ -956,6 +975,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 					acpCommand: session.acp_command ?? undefined,
 					permission: session.permission_mode,
 					mode: session.mode ?? undefined,
+					harnessMetadata,
 					model: session.model ?? last?.model,
 					supportsModelSwitch: harnessRegistry.supportsModelSwitch(
 						session.backend,
