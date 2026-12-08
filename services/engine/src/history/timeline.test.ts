@@ -13,8 +13,9 @@ const steer = (text: string): SessionUpdate => ({
 	_meta: { 'oagent/steer': true },
 });
 
-const remoteHuman = (text: string): SessionUpdate => ({
+const remoteHuman = (text: string, messageId?: string): SessionUpdate => ({
 	sessionUpdate: 'user_message_chunk',
+	...(messageId === undefined ? {} : { messageId }),
 	content: { type: 'text', text },
 	_meta: { 'oagent/remote-human': true },
 });
@@ -70,6 +71,19 @@ describe('foldTimeline', () => {
 			{ type: 'user', source: 'steer', text: 'go left' },
 			{ type: 'assistant', text: 'ok' },
 			{ type: 'user', source: 'steer', text: 'now right' },
+		]);
+	});
+
+	test('keeps back-to-back remote messages with different ids apart', () => {
+		expect(
+			foldTimeline([
+				remoteHuman('first ', 'm1'),
+				remoteHuman('message', 'm1'),
+				remoteHuman('second', 'm2'),
+			]),
+		).toEqual([
+			{ type: 'user', source: 'remote', text: 'first message' },
+			{ type: 'user', source: 'remote', text: 'second' },
 		]);
 	});
 

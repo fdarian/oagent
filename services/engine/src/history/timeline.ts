@@ -83,14 +83,34 @@ export function foldTimeline(events: readonly JobUpdate[]): TimelineEntry[] {
 		entries.push({ type: 'assistant', text });
 	};
 
-	const appendUser = (source: UserSource, text: string) => {
+	// The id of the message an entry's first chunk belonged to, so back-to-back
+	// messages of one source stay separate entries.
+	const userMessageIds = new WeakMap<TimelineEntry, string>();
+
+	const appendUser = (
+		source: UserSource,
+		text: string,
+		messageId: string | null | undefined,
+	) => {
 		if (text === '') return;
 		const last = entries[entries.length - 1];
 		if (last?.type === 'user' && last.source === source) {
-			last.text += text;
-			return;
+			const openId = userMessageIds.get(last);
+			const isSameMessage =
+				openId === undefined ||
+				messageId === undefined ||
+				messageId === null ||
+				openId === messageId;
+			if (isSameMessage) {
+				last.text += text;
+				return;
+			}
 		}
-		entries.push({ type: 'user', source, text });
+		const entry: TimelineEntry = { type: 'user', source, text };
+		if (messageId !== undefined && messageId !== null) {
+			userMessageIds.set(entry, messageId);
+		}
+		entries.push(entry);
 	};
 
 	for (const event of events) {
@@ -100,7 +120,9 @@ export function foldTimeline(events: readonly JobUpdate[]): TimelineEntry[] {
 				break;
 			case 'user_message_chunk': {
 				const source = userSourceOf(event);
-				if (source !== undefined) appendUser(source, blockText(event.content));
+				if (source !== undefined) {
+					appendUser(source, blockText(event.content), event.messageId);
+				}
 				break;
 			}
 			case 'tool_call':
