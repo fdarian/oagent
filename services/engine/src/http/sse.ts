@@ -1,9 +1,38 @@
 import type { Jobs } from '../jobs.ts';
 
+const SEQUENCE_PATTERN = /^\d+$/;
+
+function parseSequence(raw: string): number | undefined {
+	if (!SEQUENCE_PATTERN.test(raw)) return undefined;
+	const value = Number(raw);
+	return Number.isSafeInteger(value) ? value : undefined;
+}
+
+/**
+ * Resolves the sequence an events stream resumes after: the `Last-Event-ID`
+ * header wins over `?after=`, and neither means start from the beginning (0).
+ * A malformed value yields a 400 response.
+ */
+export function resolveResumeAfter(request: Request): number | Response {
+	const header = request.headers.get('last-event-id');
+	const query = new URL(request.url).searchParams.get('after');
+	const raw = header ?? query;
+	if (raw === null) return 0;
+	const sequence = parseSequence(raw);
+	if (sequence === undefined) {
+		const source = header !== null ? 'Last-Event-ID' : 'after';
+		return new Response(`Invalid ${source}: expected a non-negative integer`, {
+			status: 400,
+		});
+	}
+	return sequence;
+}
+
 export function handleJobEvents(
 	jobs: Jobs['Service'],
 	jobId: string,
 	signal: AbortSignal,
+	afterSequence: number,
 ): Response {
 	const job = jobs.getJobMetadata(jobId);
 	if (job === undefined) {
@@ -34,7 +63,7 @@ export function handleJobEvents(
 			const buffer: Array<
 				Parameters<Parameters<Jobs['Service']['subscribe']>[1]>[0]
 			> = [];
-			let maxSequence = 0;
+			let maxSequence = afterSequence;
 			let live = false;
 
 			const onAbort = (): void => {
@@ -87,7 +116,7 @@ export function handleJobEvents(
 					return;
 				}
 				const BATCH_SIZE = 100;
-				let cursor = 0;
+				let cursor = afterSequence;
 				while (true) {
 					if (closed || signal.aborted) {
 						onAbort();
