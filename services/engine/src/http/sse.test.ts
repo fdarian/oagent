@@ -260,6 +260,13 @@ describe('resolveResumeAfter', () => {
 		);
 	});
 
+	test('an empty Last-Event-ID is treated as absent', () => {
+		expect(resolve('/jobs/j/events', { 'Last-Event-ID': '' })).toBe(0);
+		expect(resolve('/jobs/j/events?after=42', { 'Last-Event-ID': '' })).toBe(
+			42,
+		);
+	});
+
 	test.each(['abc', '-1', '1.5', '', '1e3', '99999999999999999999'])(
 		'rejects %p with 400',
 		(value) => {

@@ -11,10 +11,12 @@ function parseSequence(raw: string): number | undefined {
 /**
  * Resolves the sequence an events stream resumes after: the `Last-Event-ID`
  * header wins over `?after=`, and neither means start from the beginning (0).
- * A malformed value yields a 400 response.
+ * An empty header counts as absent, as EventSource treats it. A malformed
+ * value yields a 400 response.
  */
 export function resolveResumeAfter(request: Request): number | Response {
-	const header = request.headers.get('last-event-id');
+	const headerValue = request.headers.get('last-event-id');
+	const header = headerValue === '' ? null : headerValue;
 	const query = new URL(request.url).searchParams.get('after');
 	const raw = header ?? query;
 	if (raw === null) return 0;
