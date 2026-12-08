@@ -168,12 +168,15 @@ function makeOagent(options: OagentOptions = {}) {
 					),
 			);
 
-		const connectFrames = (path: string, headers?: Record<string, string>) =>
+		const connectBody = (path: string, headers?: Record<string, string>) =>
 			openEventStream(path, headers).pipe(
-				Effect.map((response) => decodeSseBody(response.stream, url)),
+				Effect.map((response) => response.stream),
 			);
 
-		const eventFrames = (path: string) => Stream.unwrap(connectFrames(path));
+		const eventFrames = (path: string) =>
+			Stream.unwrap(
+				connectBody(path).pipe(Effect.map((body) => decodeSseBody(body, url))),
+			);
 
 		const waitForJob = (
 			jobId: string,
@@ -232,7 +235,7 @@ function makeOagent(options: OagentOptions = {}) {
 				): Stream.Stream<JobEvent, OagentError> =>
 					resumableJobEvents({
 						connect: (lastSequence) =>
-							connectFrames(
+							connectBody(
 								`/jobs/${encodeURIComponent(jobId)}/events`,
 								lastSequence === undefined
 									? undefined

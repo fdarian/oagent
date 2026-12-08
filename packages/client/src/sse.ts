@@ -122,38 +122,41 @@ type ReconnectState = {
 	readonly outageSince: number | undefined;
 };
 
+type ResumeStep =
+	| { readonly kind: 'event'; readonly event: JobEvent }
+	| { readonly kind: 'done' };
+
 /**
  * Job events that survive dropped connections. `connect` is called again with
  * the last delivered sequence after a transport failure or an EOF before the
  * terminal sentinel; any other error ends the stream.
  *
- * A hand-rolled loop instead of `Stream.retry`: that only resets its schedule
- * once an element arrives, so a connection that stays open on an idle job
- * and then drops would inherit the stale outage clock.
+ * Every attempt is one pass of a flat `Stream.forever`, so a long-lived job
+ * with many drops runs in constant stack. The delay and outage budget reset
+ * only when a connection delivers bytes (keep-alive comments included), so an
+ * idle-but-alive job is not charged for its quiet time while an engine that
+ * accepts and immediately closes still runs out of budget. A hand-rolled loop
+ * instead of `Stream.retry`, which resets only once a decoded element arrives.
  */
 export function resumableJobEvents(options: {
 	readonly connect: (
 		lastSequence: number | undefined,
-	) => Effect.Effect<
-		Stream.Stream<Sse.Event, OagentUnavailableError>,
-		OagentError
-	>;
+	) => Effect.Effect<Stream.Stream<Uint8Array, unknown>, OagentError>;
 	readonly url: string;
 	readonly after: number | undefined;
 	readonly policy?: ReconnectPolicy;
 }): Stream.Stream<JobEvent, OagentError> {
 	const policy = options.policy ?? DEFAULT_RECONNECT_POLICY;
-	const fresh: ReconnectState = {
-		lastSequence: options.after,
-		delayMs: policy.initialDelayMs,
-		outageSince: undefined,
-	};
 
 	return Stream.unwrap(
 		Effect.gen(function* () {
-			const state = yield* Ref.make(fresh);
+			const state = yield* Ref.make<ReconnectState>({
+				lastSequence: options.after,
+				delayMs: policy.initialDelayMs,
+				outageSince: undefined,
+			});
 
-			const connected = Ref.update(state, (current) => ({
+			const bytesReceived = Ref.update(state, (current) => ({
 				lastSequence: current.lastSequence,
 				delayMs: policy.initialDelayMs,
 				outageSince: undefined,
@@ -182,23 +185,33 @@ export function resumableJobEvents(options: {
 						: ([true, { ...current, lastSequence: event.sequence }] as const),
 				);
 
-			const attempt = (): Stream.Stream<JobEvent, OagentError> =>
-				Stream.unwrap(
-					Effect.gen(function* () {
-						const lastSequence = (yield* Ref.get(state)).lastSequence;
-						const frames = yield* options.connect(lastSequence);
-						yield* connected;
-						return jobEventStream(frames, options.url).pipe(
-							Stream.filterEffect(deliverNew),
-						);
-					}),
-				).pipe(
-					Stream.catchTag('OagentUnavailableError', (error) =>
-						Stream.unwrap(backOff(error).pipe(Effect.map(attempt))),
-					),
-				);
+			const attempt: Stream.Stream<ResumeStep, OagentError> = Stream.unwrap(
+				Effect.gen(function* () {
+					const lastSequence = (yield* Ref.get(state)).lastSequence;
+					const body = yield* options.connect(lastSequence);
+					const frames = decodeSseBody(
+						body.pipe(Stream.tap(() => bytesReceived)),
+						options.url,
+					);
+					return jobEventStream(frames, options.url).pipe(
+						Stream.filterEffect(deliverNew),
+						Stream.map((event): ResumeStep => ({ kind: 'event', event })),
+						Stream.concat(Stream.succeed<ResumeStep>({ kind: 'done' })),
+					);
+				}),
+			).pipe(
+				Stream.catchTag('OagentUnavailableError', (error) =>
+					Stream.drain(Stream.fromEffect(backOff(error))),
+				),
+			);
 
-			return attempt();
+			return attempt.pipe(
+				Stream.forever,
+				Stream.takeUntil((step) => step.kind === 'done'),
+				Stream.flatMap((step) =>
+					step.kind === 'event' ? Stream.succeed(step.event) : Stream.empty,
+				),
+			);
 		}),
 	);
 }

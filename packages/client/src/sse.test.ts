@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Effect, Stream } from 'effect';
-import type { Sse } from 'effect/encoding';
 import { OagentRequestError, OagentUnavailableError } from './errors.ts';
 import { Oagent } from './oagent.ts';
 import { resumableJobEvents } from './sse.ts';
@@ -225,18 +224,10 @@ test('a frame with an empty id fails the stream without retrying', async () => {
 const unavailable = () =>
 	new OagentUnavailableError({ url: 'http://stub', message: 'down' });
 
-const frames = (...chunks: Array<Sse.Event>) =>
-	Stream.fromIterable(chunks) as Stream.Stream<
-		Sse.Event,
-		OagentUnavailableError
-	>;
+const body = (...chunks: Array<string>) =>
+	Stream.fromIterable(chunks.map((chunk) => encoder.encode(chunk)));
 
-const terminal: Sse.Event = {
-	_tag: 'Event',
-	event: 'message',
-	id: undefined,
-	data: '"__terminal__"',
-};
+const KEEP_ALIVE = ': keep-alive\n\n';
 
 const fastPolicy = { initialDelayMs: 1, maxDelayMs: 4, budgetMs: 60 };
 
@@ -260,23 +251,67 @@ test('gives up with the last unavailable error once the outage budget is spent',
 	expect(attempts).toBeGreaterThan(3);
 });
 
-test('a successful connection resets the outage budget', async () => {
+test('a connection that closes without sending bytes still runs out the budget', async () => {
 	let attempts = 0;
-	const policy = { initialDelayMs: 20, maxDelayMs: 20, budgetMs: 50 };
+	const stream = resumableJobEvents({
+		url: 'http://stub',
+		after: undefined,
+		policy: fastPolicy,
+		connect: () => {
+			attempts += 1;
+			return Effect.succeed(body());
+		},
+	});
+
+	const error = await Effect.runPromise(
+		stream.pipe(Stream.runCollect, Effect.flip),
+	);
+
+	expect(error).toBeInstanceOf(OagentUnavailableError);
+	expect(attempts).toBeGreaterThan(3);
+});
+
+test('keep-alive bytes reset the outage budget', async () => {
+	let attempts = 0;
+	const policy = { initialDelayMs: 40, maxDelayMs: 40, budgetMs: 100 };
 	const stream = resumableJobEvents({
 		url: 'http://stub',
 		after: undefined,
 		policy,
 		connect: () => {
 			attempts += 1;
-			// Each failure alone fits the budget; together they would not.
+			// Each outage alone fits the budget; together they would not.
 			if (attempts % 2 === 1 && attempts < 9) return Effect.fail(unavailable());
-			if (attempts < 9) return Effect.succeed(frames());
-			return Effect.succeed(frames(terminal));
+			if (attempts < 9) return Effect.succeed(body(KEEP_ALIVE));
+			return Effect.succeed(body(TERMINAL_FRAME));
 		},
 	});
 
 	await Effect.runPromise(Stream.runCollect(stream));
 
 	expect(attempts).toBe(9);
+});
+
+test('reconnects pass the last delivered sequence and survive thousands of drops', async () => {
+	const resumePoints: Array<number | undefined> = [];
+	const drops = 3_000;
+	const stream = resumableJobEvents({
+		url: 'http://stub',
+		after: undefined,
+		policy: { initialDelayMs: 0, maxDelayMs: 0, budgetMs: 60_000 },
+		connect: (lastSequence) => {
+			resumePoints.push(lastSequence);
+			const attempt = resumePoints.length;
+			return Effect.succeed(
+				attempt > drops ? body(TERMINAL_FRAME) : body(eventFrame(attempt)),
+			);
+		},
+	});
+
+	const events = await Effect.runPromise(Stream.runCollect(stream));
+
+	expect(sequences(events)).toHaveLength(drops);
+	expect(resumePoints[0]).toBeUndefined();
+	expect(resumePoints[1]).toBe(1);
+	expect(resumePoints[drops]).toBe(drops);
 });
