@@ -477,13 +477,11 @@ const router = procedure.router({
 				const sessions = yield* Sessions;
 				const permissionRequests = yield* PermissionRequests;
 				const session = yield* sessions.get(options.input);
-				const last = session.jobs[session.jobs.length - 1];
+				const running = session.jobs.find((job) => job.status === 'running');
 				return {
 					...session,
 					pendingPermissions:
-						last?.status === 'running'
-							? permissionRequests.pending(last.id)
-							: [],
+						running === undefined ? [] : permissionRequests.pending(running.id),
 				};
 			}),
 		cost: procedure
