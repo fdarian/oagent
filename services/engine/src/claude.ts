@@ -112,8 +112,12 @@ export class Claude extends Context.Service<Claude>()('oagent/Claude', {
 		})),
 	),
 }) {
-	static readonly layer = Layer.effect(Claude, Claude.make).pipe(
+	/** Everything but the `Settings` it reads, so tests can supply their own. */
+	static readonly layerWithoutSettings = Layer.effect(Claude, Claude.make).pipe(
 		Layer.provide(adapter.acpLayer),
+	);
+
+	static readonly layer = Claude.layerWithoutSettings.pipe(
 		Layer.provide(Settings.layer),
 	);
 }

@@ -14,6 +14,7 @@ import { HarnessRegistry } from './harness-registry.ts';
 import { foldTimeline } from './history/timeline.ts';
 import { Jobs } from './jobs.ts';
 import { PermissionRequests } from './permission-requests.ts';
+import { Settings } from './settings.ts';
 import {
 	createTestDatabase,
 	createTestPermissionRequests,
@@ -59,10 +60,13 @@ async function createEnvironment() {
 		sqlite: database.sqlite,
 	} as unknown as Db['Service'];
 	const scope = Effect.runSync(Scope.make());
+	const settings = Effect.runSync(
+		Settings.make.pipe(Effect.provideService(Db, dbService)),
+	);
 	const context = await Effect.runPromise(
 		Layer.buildWithScope(
-			Claude.layer.pipe(
-				Layer.provide(Layer.succeed(Db, dbService)),
+			Claude.layerWithoutSettings.pipe(
+				Layer.provide(Layer.succeed(Settings, settings)),
 				Layer.provide(BunServices.layer),
 			),
 			scope,
