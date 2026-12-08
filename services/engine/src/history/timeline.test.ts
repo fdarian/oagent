@@ -227,6 +227,51 @@ describe('foldTimeline', () => {
 		).toEqual([{ type: 'notice', severity: 'warning', title: 'Careful' }]);
 	});
 
+	test('emits permission requests and resolutions', () => {
+		expect(
+			foldTimeline([
+				{
+					sessionUpdate: 'permission_request',
+					requestId: 'r1',
+					toolCall: { toolCallId: 't1', title: 'Run rm' },
+					options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+				},
+				{
+					sessionUpdate: 'permission_request',
+					requestId: 'r2',
+					toolCall: { toolCallId: 't2' },
+					options: [],
+				},
+				{
+					sessionUpdate: 'permission_resolved',
+					requestId: 'r1',
+					outcome: 'selected',
+					optionId: 'allow',
+				},
+				{
+					sessionUpdate: 'permission_resolved',
+					requestId: 'r2',
+					outcome: 'cancelled',
+				},
+			]),
+		).toEqual([
+			{ type: 'permission_request', requestId: 'r1', title: 'Run rm' },
+			{ type: 'permission_request', requestId: 'r2', title: null },
+			{
+				type: 'permission_resolved',
+				requestId: 'r1',
+				outcome: 'selected',
+				optionId: 'allow',
+			},
+			{
+				type: 'permission_resolved',
+				requestId: 'r2',
+				outcome: 'cancelled',
+				optionId: null,
+			},
+		]);
+	});
+
 	test('renders non-text blocks as placeholders', () => {
 		expect(
 			foldTimeline([

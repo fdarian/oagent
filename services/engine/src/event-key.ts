@@ -1,4 +1,4 @@
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import type { JobUpdate } from './job-update.ts';
 
 export const EVENT_DEDUPE_META_KEY = 'oagent/event-key';
 
@@ -30,6 +30,6 @@ function canonicalEventValue(value: unknown, insideMeta = false): string {
  * payload because some ACP adapters use it to carry extension event data, but
  * the local steering marker is intentionally not part of event identity.
  */
-export function eventDedupeKey(event: SessionUpdate): string {
+export function eventDedupeKey(event: JobUpdate): string {
 	return `v1:${canonicalEventValue(event)}`;
 }

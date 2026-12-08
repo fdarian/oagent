@@ -38,6 +38,11 @@ export { serveSPA } from './http/spa.ts';
 export { handleJobEvents } from './http/sse.ts';
 export { handleJobWait } from './http/wait.ts';
 export { parseIdleDuration } from './idle.ts';
+export type {
+	JobUpdate,
+	PermissionRequestUpdate,
+	PermissionResolvedUpdate,
+} from './job-update.ts';
 export { Jobs } from './jobs.ts';
 export { progressMessage, progressReporter } from './mcp/progress.ts';
 export { registerTools } from './mcp/register-tools.ts';

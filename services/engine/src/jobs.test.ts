@@ -802,7 +802,7 @@ describe('job event persistence', () => {
 		database.sqlite.close();
 	});
 
-	test('round-trips every SessionUpdate variant added after ACP 0.22', async () => {
+	test('round-trips every SessionUpdate variant added after ACP 0.22 and the permission job events', async () => {
 		const database = createDatabase();
 		const text = { type: 'text' as const, text: 'hello' };
 		const events = [
@@ -918,6 +918,26 @@ describe('job event persistence', () => {
 				recipientSessionId: null,
 				content: text,
 			},
+			{
+				sessionUpdate: 'permission_request',
+				requestId: 'req-1',
+				toolCall: { toolCallId: 'tc9', title: 'Run rm', kind: 'execute' },
+				options: [
+					{ optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+					{ optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+				],
+			},
+			{
+				sessionUpdate: 'permission_resolved',
+				requestId: 'req-1',
+				outcome: 'rejected',
+				optionId: 'deny',
+			},
+			{
+				sessionUpdate: 'permission_resolved',
+				requestId: 'req-2',
+				outcome: 'cancelled',
+			},
 		] as const;
 		const harness = {
 			backend: 'opencode' as const,
@@ -979,6 +999,7 @@ describe('job event persistence', () => {
 		expect(byIndex(17).content).toBeNull();
 		expect(byIndex(17).senderSessionId).toBeNull();
 		expect(byIndex(18).recipientSessionId).toBeNull();
+		expect(byIndex(21)).not.toHaveProperty('optionId');
 		database.sqlite.close();
 	});
 });

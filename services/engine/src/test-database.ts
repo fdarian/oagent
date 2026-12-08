@@ -188,6 +188,20 @@ CREATE TABLE session_message_chunk_events (
 	recipient_session_id TEXT,
 	content TEXT NOT NULL
 );
+CREATE TABLE permission_request_events (
+	event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+	request_id TEXT NOT NULL,
+	tool_call TEXT NOT NULL,
+	options TEXT NOT NULL
+);
+CREATE INDEX permission_request_events_request_id_idx ON permission_request_events (request_id);
+CREATE TABLE permission_resolved_events (
+	event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+	request_id TEXT NOT NULL,
+	outcome TEXT NOT NULL,
+	option_id TEXT
+);
+CREATE INDEX permission_resolved_events_request_id_idx ON permission_resolved_events (request_id);
 
 CREATE TABLE custom_harnesses (
 	id TEXT PRIMARY KEY,

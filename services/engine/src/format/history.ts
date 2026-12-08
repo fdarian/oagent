@@ -98,6 +98,15 @@ function formatEntry(entry: TimelineEntry): string {
 			].join('\n');
 		case 'notice':
 			return `[notice ${entry.severity}] ${singleLine(entry.title)}`;
+		case 'permission_request': {
+			const title =
+				entry.title === null ? 'tool call' : singleLine(entry.title);
+			return `[permission requested] ${title} (${entry.requestId})`;
+		}
+		case 'permission_resolved':
+			return entry.optionId === null
+				? `[permission ${entry.outcome}] (${entry.requestId})`
+				: `[permission ${entry.outcome}: ${entry.optionId}] (${entry.requestId})`;
 	}
 }
 

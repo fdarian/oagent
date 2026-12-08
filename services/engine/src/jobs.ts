@@ -39,6 +39,7 @@ import {
 	RecoveryTimings,
 	recoveryDecision,
 } from './job-recovery.ts';
+import type { JobUpdate } from './job-update.ts';
 import { ModelResolutionError, parseModelInput } from './model-input.ts';
 import {
 	type WorktreeError,
@@ -136,7 +137,7 @@ type WaitResult =
 	| { readonly status: 'cancelled'; readonly sessionId?: string };
 
 type EventPage = {
-	events: { event: SessionUpdate; sequence: number; createdAt: number }[];
+	events: { event: JobUpdate; sequence: number; createdAt: number }[];
 	nextCursor: number | null;
 };
 
@@ -363,7 +364,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 
 		const insertEvent = (
 			jobId: number,
-			event: SessionUpdate,
+			event: JobUpdate,
 		): { id: number; inserted: boolean } => {
 			return db.transaction((tx) => {
 				const sourceMeta =
@@ -578,6 +579,28 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 							.run();
 						break;
 					}
+					case 'permission_request': {
+						tx.insert(schema.permissionRequestEvents)
+							.values({
+								event_id: eventId,
+								request_id: event.requestId,
+								tool_call: event.toolCall,
+								options: event.options,
+							})
+							.run();
+						break;
+					}
+					case 'permission_resolved': {
+						tx.insert(schema.permissionResolvedEvents)
+							.values({
+								event_id: eventId,
+								request_id: event.requestId,
+								outcome: event.outcome,
+								option_id: event.optionId ?? null,
+							})
+							.run();
+						break;
+					}
 					default:
 						assertAllVariantsPersisted(event);
 				}
@@ -589,7 +612,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		const publishEvent = (
 			internalJobId: number,
 			jobId: string,
-			event: SessionUpdate,
+			event: JobUpdate,
 		): void => {
 			const inserted = insertEvent(internalJobId, event);
 			if (!inserted.inserted) return;
@@ -671,6 +694,14 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					schema.sessionMessageChunkEvents,
 					eq(schema.events.id, schema.sessionMessageChunkEvents.event_id),
 				)
+				.leftJoin(
+					schema.permissionRequestEvents,
+					eq(schema.events.id, schema.permissionRequestEvents.event_id),
+				)
+				.leftJoin(
+					schema.permissionResolvedEvents,
+					eq(schema.events.id, schema.permissionResolvedEvents.event_id),
+				)
 				.where(
 					and(eq(schema.events.job_id, jobId), gt(schema.events.id, sinceId)),
 				)
@@ -721,6 +752,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 						subagent_update_events: row.subagent_update_events,
 						session_message_events: row.session_message_events,
 						session_message_chunk_events: row.session_message_chunk_events,
+						permission_request_events: row.permission_request_events,
+						permission_resolved_events: row.permission_resolved_events,
 					},
 				);
 				return {
@@ -1584,7 +1617,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			jobId: string,
 			listener: (
 				payload:
-					| { type: 'event'; event: SessionUpdate; sequence: number }
+					| { type: 'event'; event: JobUpdate; sequence: number }
 					| { type: 'terminal' }
 					| { type: 'shutdown' },
 			) => void,
@@ -1609,7 +1642,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			}
 			const subscribed = emitter;
 
-			const onEvent = (payload: { event: SessionUpdate; sequence: number }) =>
+			const onEvent = (payload: { event: JobUpdate; sequence: number }) =>
 				listener({
 					type: 'event',
 					event: payload.event,
@@ -1942,7 +1975,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			listAliases,
 			saveAlias,
 			deleteAlias,
-			readAllEvents: (jobId: string): SessionUpdate[] => {
+			readAllEvents: (jobId: string): JobUpdate[] => {
 				const job = db
 					.select({ id: schema.jobs.id })
 					.from(schema.jobs)
@@ -1950,7 +1983,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					.limit(1)
 					.get();
 				if (job === undefined) return [];
-				const events: SessionUpdate[] = [];
+				const events: JobUpdate[] = [];
 				let cursor = 0;
 				for (;;) {
 					const page = readEventsPage(job.id, cursor, 500);

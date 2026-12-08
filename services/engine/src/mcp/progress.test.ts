@@ -5,7 +5,7 @@ import { formatTurnResult } from '../format/turn-result.ts';
 import type { Harness } from '../harness.ts';
 import type { Jobs } from '../jobs.ts';
 import { createOrphanedJob } from '../test-orphaned-job.ts';
-import { waitWithProgress } from './progress.ts';
+import { progressMessage, waitWithProgress } from './progress.ts';
 
 test('shutdown resolves a normal restarting result without waiting for the job', async () => {
 	const state = {
@@ -217,4 +217,38 @@ test('a wait on a job run by another engine reports the events it persisted', as
 	expect(result.status).toBe('done');
 	expect(messages).toEqual(['Agent is working', 'Switched to plan']);
 	await orphan.close();
+});
+
+test('progress messages describe permission requests and resolutions', () => {
+	expect(
+		progressMessage({
+			sessionUpdate: 'permission_request',
+			requestId: 'r1',
+			toolCall: { toolCallId: 't1', title: 'Run rm' },
+			options: [],
+		}),
+	).toBe('Permission requested: Run rm (r1)');
+	expect(
+		progressMessage({
+			sessionUpdate: 'permission_request',
+			requestId: 'r2',
+			toolCall: { toolCallId: 't2' },
+			options: [],
+		}),
+	).toBe('Permission requested: tool call (r2)');
+	expect(
+		progressMessage({
+			sessionUpdate: 'permission_resolved',
+			requestId: 'r1',
+			outcome: 'selected',
+			optionId: 'allow',
+		}),
+	).toBe('Permission selected: allow');
+	expect(
+		progressMessage({
+			sessionUpdate: 'permission_resolved',
+			requestId: 'r1',
+			outcome: 'cancelled',
+		}),
+	).toBe('Permission cancelled');
 });

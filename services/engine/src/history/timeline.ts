@@ -2,10 +2,10 @@ import type {
 	ContentBlock,
 	NoticeSeverity,
 	PlanEntry,
-	SessionUpdate,
 	ToolCallStatus,
 	ToolKind,
 } from '@agentclientprotocol/sdk';
+import type { JobUpdate, PermissionResolvedUpdate } from '../job-update.ts';
 
 export type ToolEntry = {
 	type: 'tool';
@@ -22,7 +22,14 @@ export type TimelineEntry =
 	| { type: 'user'; text: string }
 	| ToolEntry
 	| { type: 'plan'; entries: PlanEntry[] }
-	| { type: 'notice'; severity: NoticeSeverity; title: string };
+	| { type: 'notice'; severity: NoticeSeverity; title: string }
+	| { type: 'permission_request'; requestId: string; title: string | null }
+	| {
+			type: 'permission_resolved';
+			requestId: string;
+			outcome: PermissionResolvedUpdate['outcome'];
+			optionId: string | null;
+	  };
 
 const STEER_META_KEY = 'oagent/steer';
 
@@ -53,9 +60,7 @@ function isSteer(event: {
  * Dropped updates never break adjacency: only emitted entries are compared when
  * merging text chunks or replacing a plan.
  */
-export function foldTimeline(
-	events: readonly SessionUpdate[],
-): TimelineEntry[] {
+export function foldTimeline(events: readonly JobUpdate[]): TimelineEntry[] {
 	const entries: TimelineEntry[] = [];
 	const toolEntries = new Map<string, ToolEntry>();
 	// A location-derived target is more reliable than rawInput, so rawInput
@@ -120,6 +125,21 @@ export function foldTimeline(
 					type: 'notice',
 					severity: event.severity,
 					title: event.title,
+				});
+				break;
+			case 'permission_request':
+				entries.push({
+					type: 'permission_request',
+					requestId: event.requestId,
+					title: event.toolCall.title ?? null,
+				});
+				break;
+			case 'permission_resolved':
+				entries.push({
+					type: 'permission_resolved',
+					requestId: event.requestId,
+					outcome: event.outcome,
+					optionId: event.optionId ?? null,
 				});
 				break;
 			default:
