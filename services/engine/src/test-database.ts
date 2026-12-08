@@ -65,6 +65,7 @@ CREATE TABLE jobs (
 	created_at INTEGER NOT NULL,
 	terminated_at INTEGER,
 	runner_pid INTEGER,
+	heartbeat_at INTEGER,
 	interrupted_at INTEGER,
 	resume_count INTEGER NOT NULL DEFAULT 0,
 	session_id INTEGER NOT NULL REFERENCES sessions(id),

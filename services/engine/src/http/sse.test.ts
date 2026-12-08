@@ -8,6 +8,7 @@ import { HarnessRegistry } from '../harness-registry.ts';
 import { Jobs } from '../jobs.ts';
 import { Settings } from '../settings.ts';
 import { createTestDatabase } from '../test-database.ts';
+import { createOrphanedJob } from '../test-orphaned-job.ts';
 import { Worktrees } from '../worktree.ts';
 import { handleJobEvents, resolveResumeAfter } from './sse.ts';
 
@@ -235,6 +236,158 @@ describe('handleJobEvents resume', () => {
 		expect(sequences(frames).length).toBeLessThan(250);
 		expect(frames.some((frame) => frame.data === '__terminal__')).toBe(false);
 		fixture.database.sqlite.close();
+	});
+});
+
+describe('handleJobEvents on an orphaned running job', () => {
+	const staleSoon = {
+		heartbeatInterval: 60_000,
+		staleAfter: 300,
+		reconcileInterval: 40,
+	};
+	const idleHarness = {
+		backend: 'opencode',
+		runTurn: () => Effect.never,
+	} as unknown as Harness;
+
+	test('ends with a terminal frame when recovery gives up', async () => {
+		const orphan = await createOrphanedJob({
+			resumeCount: 3,
+			timings: staleSoon,
+			harness: idleHarness,
+		});
+		const response = handleJobEvents(
+			orphan.jobs,
+			orphan.jobId,
+			new AbortController().signal,
+			0,
+		);
+
+		const frames = await readToEnd(response);
+
+		expect(frames).toEqual([{ sequence: undefined, data: '__terminal__' }]);
+		expect(orphan.row()?.status).toBe('error');
+		await orphan.close();
+	});
+
+	test('streams the resumed turn then ends with a terminal frame', async () => {
+		const orphan = await createOrphanedJob({
+			resumeCount: 0,
+			timings: staleSoon,
+			harness: {
+				backend: 'opencode',
+				runTurn: (input: { onEvent: (event: ChunkEvent) => void }) =>
+					Effect.sync(() => {
+						input.onEvent(chunk(1));
+						input.onEvent(chunk(2));
+						return {
+							sessionId: 'ses_orphan',
+							text: 'resumed',
+							stopReason: 'end_turn',
+						};
+					}),
+			} as unknown as Harness,
+		});
+		const response = handleJobEvents(
+			orphan.jobs,
+			orphan.jobId,
+			new AbortController().signal,
+			0,
+		);
+
+		const frames = await readToEnd(response);
+
+		const persisted = orphan.jobs
+			.readEventsPage(orphan.jobId, 0, 100)
+			.events.map((item) => item.sequence);
+		expect(persisted).toHaveLength(2);
+		expect(sequences(frames)).toEqual(persisted);
+		expect(frames.at(-1)).toEqual({
+			sequence: undefined,
+			data: '__terminal__',
+		});
+		expect(orphan.row()?.status).toBe('done');
+		await orphan.close();
+	});
+
+	test('cancelling the job ends an open stream', async () => {
+		const orphan = await createOrphanedJob({
+			resumeCount: 0,
+			timings: {
+				heartbeatInterval: 60_000,
+				staleAfter: 60_000,
+				reconcileInterval: 60_000,
+			},
+			harness: idleHarness,
+		});
+		const response = handleJobEvents(
+			orphan.jobs,
+			orphan.jobId,
+			new AbortController().signal,
+			0,
+		);
+		await Bun.sleep(20);
+
+		await Effect.runPromise(orphan.jobs.cancel({ jobId: orphan.jobId }));
+
+		expect(await readToEnd(response)).toEqual([
+			{ sequence: undefined, data: '__terminal__' },
+		]);
+		await orphan.close();
+	});
+
+	test('replays events another engine persisted before the terminal frame', async () => {
+		const orphan = await createOrphanedJob({
+			resumeCount: 0,
+			timings: {
+				heartbeatInterval: 60_000,
+				staleAfter: 60_000,
+				reconcileInterval: 40,
+			},
+			harness: idleHarness,
+		});
+		const response = handleJobEvents(
+			orphan.jobs,
+			orphan.jobId,
+			new AbortController().signal,
+			0,
+		);
+		await Bun.sleep(20);
+		const first = orphan.insertForeignEvent('plan');
+		const second = orphan.insertForeignEvent('build');
+		orphan.finishForeignJob();
+
+		const frames = await readToEnd(response);
+
+		expect(sequences(frames)).toEqual([first, second]);
+		expect(frames.at(-1)).toEqual({
+			sequence: undefined,
+			data: '__terminal__',
+		});
+		await orphan.close();
+	});
+
+	test('subscribing to a finished or unknown job is a no-op', async () => {
+		const orphan = await createOrphanedJob({
+			resumeCount: 0,
+			timings: {
+				heartbeatInterval: 60_000,
+				staleAfter: 60_000,
+				reconcileInterval: 60_000,
+			},
+			harness: idleHarness,
+		});
+		await Effect.runPromise(orphan.jobs.cancel({ jobId: orphan.jobId }));
+		let notified = false;
+		orphan.jobs.subscribe(orphan.jobId, () => {
+			notified = true;
+		})();
+		orphan.jobs.subscribe('no-such-job', () => {
+			notified = true;
+		})();
+
+		expect(notified).toBe(false);
+		await orphan.close();
 	});
 });
 

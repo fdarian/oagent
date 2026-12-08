@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test';
 import type { ServerContext } from '@modelcontextprotocol/server';
 import { Effect } from 'effect';
 import { formatTurnResult } from '../format/turn-result.ts';
+import type { Harness } from '../harness.ts';
 import type { Jobs } from '../jobs.ts';
+import { createOrphanedJob } from '../test-orphaned-job.ts';
 import { waitWithProgress } from './progress.ts';
 
 test('shutdown resolves a normal restarting result without waiting for the job', async () => {
@@ -153,4 +155,66 @@ test('a waiter subscribing after shutdown begins still returns restarting', asyn
 	expect(await Effect.runPromise(waitWithProgress(jobs, 'job-1', ctx))).toEqual(
 		{ status: 'restarting' },
 	);
+});
+
+test('a wait on an orphaned running job settles when recovery gives up', async () => {
+	const orphan = await createOrphanedJob({
+		resumeCount: 3,
+		timings: {
+			heartbeatInterval: 60_000,
+			staleAfter: 300,
+			reconcileInterval: 40,
+		},
+		harness: {
+			backend: 'opencode',
+			runTurn: () => Effect.never,
+		} as unknown as Harness,
+	});
+	const ctx = {
+		mcpReq: { signal: new AbortController().signal },
+	} as ServerContext;
+
+	const result = await Effect.runPromise(
+		waitWithProgress(orphan.jobs, orphan.jobId, ctx),
+	);
+
+	expect(result.status).toBe('error');
+	await orphan.close();
+});
+
+test('a wait on a job run by another engine reports the events it persisted', async () => {
+	const orphan = await createOrphanedJob({
+		resumeCount: 0,
+		timings: {
+			heartbeatInterval: 60_000,
+			staleAfter: 60_000,
+			reconcileInterval: 40,
+		},
+		harness: {
+			backend: 'opencode',
+			runTurn: () => Effect.never,
+		} as unknown as Harness,
+	});
+	const messages: string[] = [];
+	const ctx = {
+		mcpReq: {
+			signal: new AbortController().signal,
+			_meta: { progressToken: 'token' },
+			notify: async (notification: { params: { message: string } }) => {
+				messages.push(notification.params.message);
+			},
+		},
+	} as unknown as ServerContext;
+
+	const pending = Effect.runPromise(
+		waitWithProgress(orphan.jobs, orphan.jobId, ctx),
+	);
+	await new Promise<void>((resolve) => setTimeout(resolve, 20));
+	orphan.insertForeignEvent('plan');
+	orphan.finishForeignJob();
+	const result = await pending;
+
+	expect(result.status).toBe('done');
+	expect(messages).toEqual(['Agent is working', 'Switched to plan']);
+	await orphan.close();
 });
