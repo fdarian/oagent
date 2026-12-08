@@ -183,6 +183,13 @@
       "when": 1792207264102,
       "tag": "0025_gray_manta",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1796711345175,
+      "tag": "0026_exotic_harry_osborn",
+      "breakpoints": true
     }
   ]
 }
