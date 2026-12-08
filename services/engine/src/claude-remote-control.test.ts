@@ -3,6 +3,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import {
 	annotateRemoteControlUpdate,
 	annotateRemoteHumanUpdate,
+	createRemoteTurnSegmenter,
 	REMOTE_CONTROL_META_KEY,
 	REMOTE_HUMAN_META_KEY,
 	remoteControlAnnouncementOf,
@@ -136,6 +137,133 @@ describe('annotateRemoteHumanUpdate', () => {
 		} satisfies SessionUpdate;
 		expect(annotateRemoteHumanUpdate(update)._meta).toEqual({
 			[REMOTE_HUMAN_META_KEY]: true,
+		});
+	});
+});
+
+describe('createRemoteTurnSegmenter', () => {
+	const userChunk = (text: string): SessionUpdate => ({
+		sessionUpdate: 'user_message_chunk',
+		content: { type: 'text', text },
+	});
+	const usage: SessionUpdate = {
+		sessionUpdate: 'usage_update',
+		used: 1,
+		size: 10,
+		cost: { amount: 0.01, currency: 'USD' },
+		_meta: { '_claude/origin': { kind: 'human' } },
+	};
+
+	const segment = (
+		metadata: { remoteControl: boolean } = { remoteControl: true },
+	) => {
+		const log: Array<unknown> = [];
+		const published: Array<unknown> = [];
+		const onUpdate = createRemoteTurnSegmenter({
+			metadata,
+			onHarnessMetadata: (next) => published.push(next),
+			onTurn: (start) => {
+				log.push({ start: start.prompt });
+				return {
+					appendPrompt: (text) => log.push({ appendPrompt: text }),
+					event: (update) => log.push({ event: update }),
+					end: (result) => log.push({ end: result }),
+				};
+			},
+		});
+		return { onUpdate, log, published };
+	};
+
+	test('starts a turn on the human message and appends further chunks to the prompt', () => {
+		const { onUpdate, log } = segment();
+		onUpdate(userChunk('hello '));
+		onUpdate(userChunk('world'));
+		onUpdate(chunk('hi', 'm1'));
+		expect(log).toEqual([
+			{ start: 'hello ' },
+			{ appendPrompt: 'world' },
+			{ event: chunk('hi', 'm1') },
+		]);
+	});
+
+	test('tags user chunks after the first output as remote human events', () => {
+		const { onUpdate, log } = segment();
+		onUpdate(userChunk('first'));
+		onUpdate(chunk('working', 'm1'));
+		onUpdate(userChunk('second'));
+		expect(log[2]).toEqual({
+			event: {
+				...userChunk('second'),
+				_meta: { [REMOTE_HUMAN_META_KEY]: true },
+			},
+		});
+	});
+
+	test('ends the turn at the usage update with the agent text', () => {
+		const { onUpdate, log } = segment();
+		onUpdate(userChunk('go'));
+		onUpdate(chunk('first ', 'm1'));
+		onUpdate(chunk('second', 'm1'));
+		onUpdate(usage);
+		expect(log.slice(-2)).toEqual([
+			{ event: usage },
+			{ end: { text: 'first second', stopReason: 'end_turn' } },
+		]);
+	});
+
+	test('a usage update without cost does not end the turn', () => {
+		const { onUpdate, log } = segment();
+		onUpdate(userChunk('go'));
+		onUpdate({ sessionUpdate: 'usage_update', used: 1, size: 10 });
+		expect(log.some((entry) => 'end' in (entry as object))).toBe(false);
+	});
+
+	test('starts a new turn after one ended, and ignores updates between turns', () => {
+		const { onUpdate, log } = segment();
+		onUpdate(userChunk('one'));
+		onUpdate(usage);
+		onUpdate(chunk('stray', 'm2'));
+		onUpdate(usage);
+		onUpdate(userChunk('two'));
+		expect(log.filter((entry) => 'start' in (entry as object))).toEqual([
+			{ start: 'one' },
+			{ start: 'two' },
+		]);
+		expect(log.filter((entry) => 'end' in (entry as object))).toHaveLength(1);
+	});
+
+	test('keeps announcements out of the result text and records a new URL outside a turn', () => {
+		const { onUpdate, log, published } = segment();
+		onUpdate(chunk(announcement));
+		expect(published).toEqual([{ remoteControl: true, remoteControlUrl: URL }]);
+		expect(log).toEqual([]);
+
+		onUpdate(userChunk('go'));
+		onUpdate(chunk(commandReply));
+		onUpdate(chunk('answer', 'm1'));
+		onUpdate(usage);
+		expect(log[1]).toEqual({
+			event: annotateRemoteControlUpdate(chunk(commandReply), {
+				kind: 'connected',
+				url: URL,
+			}),
+		});
+		expect(log.at(-1)).toEqual({
+			end: { text: 'answer', stopReason: 'end_turn' },
+		});
+	});
+
+	test('leaves subagent output out of the result text', () => {
+		const { onUpdate, log } = segment();
+		onUpdate(userChunk('go'));
+		onUpdate({
+			...chunk('child', 'm1'),
+			_meta: { 'oagent/subagent': { sessionId: 'c', parentSessionId: null } },
+		});
+		onUpdate(chunk('parent', 'm2'));
+		onUpdate(usage);
+		expect(log.at(-1)).toEqual({
+			end: { text: 'parent', stopReason: 'end_turn' },
 		});
 	});
 });

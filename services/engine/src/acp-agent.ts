@@ -452,7 +452,8 @@ export function createAcpConnection(
 		) => {
 			idleListeners.set(sessionId, fn);
 			return () => {
-				if (idleListeners.get(sessionId) === fn) idleListeners.delete(sessionId);
+				if (idleListeners.get(sessionId) === fn)
+					idleListeners.delete(sessionId);
 			};
 		};
 

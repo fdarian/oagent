@@ -21,6 +21,11 @@
  * "connected" message without a URL.
  * A prompt with the text `remote-human-message` first sends the announcement,
  * then a live `user_message_chunk` as if typed on claude.ai, then model text.
+ * A prompt with the text `unsolicited-turn` replies, then 100ms later runs a
+ * turn nobody prompted on the same session, as the Claude adapter does for a
+ * message typed on claude.ai: a live `user_message_chunk`, an
+ * `agent_message_chunk` and the closing `usage_update` with `cost` and
+ * `_meta['_claude/origin']`.
  */
 import {
 	AgentSideConnection,
@@ -129,6 +134,37 @@ new AgentSideConnection(
 				await steered.promise;
 				inFlight.delete(params.sessionId);
 				cancelInFlight.delete(params.sessionId);
+				return { stopReason: 'end_turn' };
+			}
+			if (first?.type === 'text' && first.text === 'unsolicited-turn') {
+				setTimeout(async () => {
+					await conn.sessionUpdate({
+						sessionId: params.sessionId,
+						update: {
+							sessionUpdate: 'user_message_chunk',
+							messageId: crypto.randomUUID(),
+							content: { type: 'text', text: 'typed on claude.ai' },
+						},
+					});
+					await conn.sessionUpdate({
+						sessionId: params.sessionId,
+						update: {
+							sessionUpdate: 'agent_message_chunk',
+							messageId: crypto.randomUUID(),
+							content: { type: 'text', text: 'answered remotely' },
+						},
+					});
+					await conn.sessionUpdate({
+						sessionId: params.sessionId,
+						update: {
+							sessionUpdate: 'usage_update',
+							used: 10,
+							size: 100,
+							cost: { amount: 0.01, currency: 'USD' },
+							_meta: { '_claude/origin': { kind: 'human' } },
+						},
+					});
+				}, 100);
 				return { stopReason: 'end_turn' };
 			}
 			if (first?.type === 'text' && first.text === 'report-meta') {

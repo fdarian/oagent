@@ -5,7 +5,7 @@ import type {
 	SessionConfigOption,
 	SessionUpdate,
 } from '@agentclientprotocol/sdk';
-import { Effect, Fiber, Schedule } from 'effect';
+import { Effect, Exit, Fiber, Schedule, Scope } from 'effect';
 import {
 	AcpForkNotSupportedError,
 	createAcpConnection,
@@ -745,6 +745,150 @@ describe('shared ACP connection', () => {
 	});
 });
 
+describe('ACP session watching', () => {
+	const makeAgent = () =>
+		makeAcpAgent({
+			binary: process.execPath,
+			args: [fileURLToPath(new URL('./test-acp-agent.ts', import.meta.url))],
+			clientInfoName: 'oagent-test',
+			env: { TEST_ACP_FORK: '1' },
+		});
+	const startSession = (agent: Effect.Success<ReturnType<typeof makeAgent>>) =>
+		agent
+			.runTurn({ prompt: 'hello', cwd: process.cwd() })
+			.pipe(Effect.map((result) => result.sessionId));
+	const unsolicitedTurnSettled = Effect.sleep('400 millis');
+
+	test('delivers a turn nobody prompted after the prompting turn ended', async () => {
+		const updates = await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const agent = yield* makeAgent();
+					const sessionId = yield* startSession(agent);
+					const received: Array<SessionUpdate> = [];
+					yield* Effect.forkScoped(
+						agent.watchSession({
+							sessionId,
+							onUpdate: (update) => received.push(update),
+						}),
+					);
+					yield* agent.runTurn({
+						prompt: 'unsolicited-turn',
+						sessionId,
+						cwd: process.cwd(),
+					});
+					yield* unsolicitedTurnSettled;
+					return received;
+				}),
+			),
+		);
+
+		expect(updates.map((update) => update.sessionUpdate)).toEqual([
+			'user_message_chunk',
+			'agent_message_chunk',
+			'usage_update',
+		]);
+		expect(updates[2]).toMatchObject({
+			cost: { amount: 0.01, currency: 'USD' },
+			_meta: { '_claude/origin': { kind: 'human' } },
+		});
+	});
+
+	test('a running turn takes the updates, and the watcher resumes after it', async () => {
+		const result = await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const agent = yield* makeAgent();
+					const sessionId = yield* startSession(agent);
+					const watched: Array<SessionUpdate> = [];
+					yield* Effect.forkScoped(
+						agent.watchSession({
+							sessionId,
+							onUpdate: (update) => watched.push(update),
+						}),
+					);
+					const turnEvents: Array<SessionUpdate> = [];
+					yield* agent.runTurn({
+						prompt: 'during the turn',
+						sessionId,
+						cwd: process.cwd(),
+						onEvent: (event) => turnEvents.push(event),
+					});
+					const watchedDuringTurn = watched.length;
+					yield* agent.runTurn({
+						prompt: 'unsolicited-turn',
+						sessionId,
+						cwd: process.cwd(),
+					});
+					yield* unsolicitedTurnSettled;
+					return { turnEvents, watchedDuringTurn, watched };
+				}),
+			),
+		);
+
+		expect(result.turnEvents).toHaveLength(1);
+		expect(result.watchedDuringTurn).toBe(0);
+		expect(result.watched).toHaveLength(3);
+	});
+
+	test('stops delivering once the watching scope closes', async () => {
+		const updates = await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const agent = yield* makeAgent();
+					const sessionId = yield* startSession(agent);
+					const received: Array<SessionUpdate> = [];
+					const scope = yield* Scope.make();
+					yield* Effect.forkScoped(
+						agent
+							.watchSession({
+								sessionId,
+								onUpdate: (update) => received.push(update),
+							})
+							.pipe(Scope.provide(scope)),
+					);
+					yield* Effect.sleep('100 millis');
+					yield* Scope.close(scope, Exit.void);
+					yield* agent.runTurn({
+						prompt: 'unsolicited-turn',
+						sessionId,
+						cwd: process.cwd(),
+					});
+					yield* unsolicitedTurnSettled;
+					return received;
+				}),
+			),
+		);
+
+		expect(updates).toEqual([]);
+	});
+
+	test('keeps the adapter process alive while watching and completes when it dies', async () => {
+		const outcome = await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const agent = yield* makeAgent();
+					const pid = yield* agent
+						.runTurn({ prompt: 'pid?', cwd: process.cwd() })
+						.pipe(Effect.map((result) => Number(result.text)));
+					const sessionId = yield* startSession(agent);
+					const watching = yield* Effect.forkScoped(
+						Effect.scoped(
+							agent.watchSession({ sessionId, onUpdate: () => {} }),
+						),
+					);
+					yield* Effect.sleep('100 millis');
+					process.kill(pid, 'SIGKILL');
+					yield* Fiber.join(watching);
+					return 'completed';
+				}),
+			),
+		);
+
+		expect(outcome).toBe('completed');
+	});
+});
+
 describe('ACP steering', () => {
 	const agentScript = fileURLToPath(
 		new URL('./test-acp-agent.ts', import.meta.url),
@@ -952,6 +1096,31 @@ describe('native subagent sessions', () => {
 				},
 			},
 		]);
+	});
+
+	test('routes child session updates to an idle listener of the root', async () => {
+		const events = await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const connection = yield* connect(true);
+					const received: Array<SessionUpdate> = [];
+					connection.registerIdleListener('root', (update) =>
+						received.push(update),
+					);
+					yield* prompt(connection, 'go');
+					return received;
+				}),
+			),
+		);
+
+		expect(events).toContainEqual(
+			expect.objectContaining({
+				content: { type: 'text', text: 'child text' },
+				_meta: expect.objectContaining({
+					'oagent/subagent': { sessionId: 'child', parentSessionId: null },
+				}),
+			}),
+		);
 	});
 
 	test('does not advertise native subagents unless configured', async () => {
