@@ -63,7 +63,7 @@
 		"zod": "catalog:"
 	},
 	"peerDependencies": {
-		"effect": "catalog:"
+		"effect": "^4.0.1"
 	},
 	"peerDependenciesMeta": {
 		"effect": {
