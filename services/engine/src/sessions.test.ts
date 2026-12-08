@@ -2010,3 +2010,135 @@ describe('session history', () => {
 		t.database.sqlite.close();
 	});
 });
+
+describe('Claude Code session options', () => {
+	const finishedTurn = (input: TurnInput) =>
+		Effect.sync(() => {
+			input.onSessionId?.('harness-session');
+			return {
+				sessionId: 'harness-session',
+				text: 'ok',
+				stopReason: 'end_turn' as const,
+			};
+		});
+
+	const startSession = async (
+		backend: Backend,
+		claudeCode: { remoteControl?: boolean } | undefined,
+	) => {
+		const database = createTestDatabase();
+		const services = await createServices(database, backend, finishedTurn);
+		return {
+			database,
+			services,
+			started: Effect.runPromise(
+				services.sessions.start({
+					title: 'Options',
+					prompt: 'work',
+					cwd: '/repo',
+					model: `${backend}:model`,
+					claudeCode,
+				}),
+			),
+		};
+	};
+
+	test('stores the options on a claude session and returns them from get', async () => {
+		const t = await startSession('claude', { remoteControl: true });
+		const started = await t.started;
+		const row = t.database.db
+			.select()
+			.from(schema.sessions)
+			.where(eq(schema.sessions.uuid, started.sessionId))
+			.get();
+		expect(row?.harness_metadata).toEqual({ remoteControl: true });
+		const info = await Effect.runPromise(
+			t.services.sessions.get({ sessionId: started.sessionId }),
+		);
+		expect(info.harnessMetadata).toEqual({ remoteControl: true });
+		await Effect.runPromise(t.services.jobs.wait({ jobId: started.jobId }));
+		t.database.sqlite.close();
+	});
+
+	test('stores remoteControl false when claudeCode omits it', async () => {
+		const t = await startSession('claude', {});
+		const started = await t.started;
+		const info = await Effect.runPromise(
+			t.services.sessions.get({ sessionId: started.sessionId }),
+		);
+		expect(info.harnessMetadata).toEqual({ remoteControl: false });
+		await Effect.runPromise(t.services.jobs.wait({ jobId: started.jobId }));
+		t.database.sqlite.close();
+	});
+
+	test('rejects the options on a non-claude backend without creating a session', async () => {
+		const t = await startSession('opencode', { remoteControl: true });
+		const error = await t.started.then(
+			() => undefined,
+			(failure: unknown) => failure,
+		);
+		expect(error).toMatchObject({
+			_tag: 'SessionStartError',
+			code: 'CLAUDE_CODE_OPTIONS_UNSUPPORTED',
+		});
+		expect(t.database.db.select().from(schema.sessions).all()).toEqual([]);
+		t.database.sqlite.close();
+	});
+
+	test('rejects the options on a fork of a non-claude session before forking', async () => {
+		const database = createTestDatabase();
+		let forks = 0;
+		const services = await createServices(database, 'opencode', finishedTurn, {
+			forkSession: () =>
+				Effect.sync(() => {
+					forks += 1;
+					return { sessionId: 'forked-harness' };
+				}),
+		});
+		const first = await Effect.runPromise(
+			services.sessions.start({
+				title: 'Source',
+				prompt: 'one',
+				cwd: '/repo',
+				model: 'opencode:model',
+			}),
+		);
+		await Effect.runPromise(services.jobs.wait({ jobId: first.jobId }));
+
+		const error = await Effect.runPromise(
+			services.sessions
+				.start({
+					title: 'Fork',
+					prompt: 'two',
+					forkId: first.jobId,
+					claudeCode: { remoteControl: true },
+				})
+				.pipe(Effect.flip),
+		);
+
+		expect(error).toMatchObject({
+			_tag: 'SessionStartError',
+			code: 'CLAUDE_CODE_OPTIONS_UNSUPPORTED',
+		});
+		expect(forks).toBe(0);
+		expect(database.db.select().from(schema.sessions).all()).toHaveLength(1);
+		database.sqlite.close();
+	});
+
+	test('harnessMetadata is null when no options were given', async () => {
+		const t = await startSession('claude', undefined);
+		const started = await t.started;
+		const row = t.database.db
+			.select()
+			.from(schema.sessions)
+			.where(eq(schema.sessions.uuid, started.sessionId))
+			.get();
+		expect(row?.harness_metadata).toBeNull();
+		const info = await Effect.runPromise(
+			t.services.sessions.get({ sessionId: started.sessionId }),
+		);
+		expect(info.harnessMetadata).toBeNull();
+		await Effect.runPromise(t.services.jobs.wait({ jobId: started.jobId }));
+		t.database.sqlite.close();
+	});
+});

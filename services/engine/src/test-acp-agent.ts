@@ -11,6 +11,16 @@
  * A prompt with the text `request-permission` asks the client for permission
  * (options `allow` as allow_once, `reject` as reject_once) and replies
  * `permission: selected <optionId>` or `permission: cancelled`.
+ * A prompt with the text `report-meta` replies with the JSON of the `_meta`
+ * the session's newSession or loadSession request carried.
+ * A prompt with the text `announce-remote-control` first sends the Claude
+ * adapter's Remote Control announcement, naming the URL in
+ * `TEST_ACP_REMOTE_CONTROL_URL`.
+ * A prompt with the text `fail-remote-control` first sends the adapter's
+ * "Could not start Remote Control" message, `fail-remote-control-no-url` its
+ * "connected" message without a URL.
+ * A prompt with the text `remote-human-message` first sends the announcement,
+ * then a live `user_message_chunk` as if typed on claude.ai, then model text.
  */
 import {
 	AgentSideConnection,
@@ -44,6 +54,8 @@ const configOptionsFor = (sessionId: string) =>
 				},
 			];
 
+const sessionMetas = new Map<string, unknown>();
+
 const inFlight = new Map<string, (steeredText: string) => Promise<void>>();
 const cancelInFlight = new Map<string, () => void>();
 
@@ -59,13 +71,15 @@ new AgentSideConnection(
 				? {}
 				: { _meta: { steering: { supported: true } } }),
 		}),
-		newSession: async () => {
+		newSession: async (params) => {
 			const sessionId = crypto.randomUUID();
+			sessionMetas.set(sessionId, params._meta);
 			return { sessionId, configOptions: configOptionsFor(sessionId) };
 		},
-		loadSession: async (params) => ({
-			configOptions: configOptionsFor(params.sessionId),
-		}),
+		loadSession: async (params) => {
+			sessionMetas.set(params.sessionId, params._meta);
+			return { configOptions: configOptionsFor(params.sessionId) };
+		},
 		unstable_forkSession: async (params) => {
 			const sessionId = crypto.randomUUID();
 			const model = sessionModels.get(params.sessionId);
@@ -115,6 +129,82 @@ new AgentSideConnection(
 				await steered.promise;
 				inFlight.delete(params.sessionId);
 				cancelInFlight.delete(params.sessionId);
+				return { stopReason: 'end_turn' };
+			}
+			if (first?.type === 'text' && first.text === 'report-meta') {
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						content: {
+							type: 'text',
+							text: JSON.stringify(sessionMetas.get(params.sessionId) ?? null),
+						},
+					},
+				});
+				return { stopReason: 'end_turn' };
+			}
+			if (
+				first?.type === 'text' &&
+				(first.text === 'fail-remote-control' ||
+					first.text === 'fail-remote-control-no-url')
+			) {
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						content: {
+							type: 'text',
+							text:
+								first.text === 'fail-remote-control'
+									? "\n\n> **Could not start Remote Control:** Remote Control requires a claude.ai subscription. Run 'claude auth login' to sign in.\n\n"
+									: '\n\n> **Remote Control connected:** Claude Code did not return a session URL.\n\n',
+						},
+					},
+				});
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						messageId: crypto.randomUUID(),
+						content: { type: 'text', text: 'done' },
+					},
+				});
+				return { stopReason: 'end_turn' };
+			}
+			if (
+				first?.type === 'text' &&
+				(first.text === 'announce-remote-control' ||
+					first.text === 'remote-human-message')
+			) {
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						content: {
+							type: 'text',
+							text: `\n\n> **Remote Control connected:** Continue this session from claude.ai/code or the Claude mobile app: ${process.env.TEST_ACP_REMOTE_CONTROL_URL}\n> Run /remote-control off to disconnect.\n\n`,
+						},
+					},
+				});
+				if (first.text === 'remote-human-message') {
+					await conn.sessionUpdate({
+						sessionId: params.sessionId,
+						update: {
+							sessionUpdate: 'user_message_chunk',
+							messageId: crypto.randomUUID(),
+							content: { type: 'text', text: 'typed on claude.ai' },
+						},
+					});
+				}
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						messageId: crypto.randomUUID(),
+						content: { type: 'text', text: 'done' },
+					},
+				});
 				return { stopReason: 'end_turn' };
 			}
 			if (first?.type === 'text' && first.text === 'request-permission') {

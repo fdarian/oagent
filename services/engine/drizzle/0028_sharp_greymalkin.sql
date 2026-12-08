@@ -1,0 +1,1 @@
+ALTER TABLE `sessions` ADD `harness_metadata` text;

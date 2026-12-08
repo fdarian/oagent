@@ -30,6 +30,8 @@ export const sessions = sqliteTable(
 			binary: string;
 			args: string[];
 		}>(),
+		/** Harness-owned session options; opaque to the engine core. */
+		harness_metadata: text({ mode: 'json' }).$type<unknown>(),
 		model: text(),
 		reasoning_effort: text(),
 		permission_mode: text({ enum: ['auto-approve', 'ask'] })

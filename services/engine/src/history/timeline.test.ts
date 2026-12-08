@@ -13,6 +13,13 @@ const steer = (text: string): SessionUpdate => ({
 	_meta: { 'oagent/steer': true },
 });
 
+const remoteHuman = (text: string, messageId?: string): SessionUpdate => ({
+	sessionUpdate: 'user_message_chunk',
+	...(messageId === undefined ? {} : { messageId }),
+	content: { type: 'text', text },
+	_meta: { 'oagent/remote-human': true },
+});
+
 describe('foldTimeline', () => {
 	test('merges adjacent assistant chunks and splits them around other entries', () => {
 		expect(
@@ -61,9 +68,41 @@ describe('foldTimeline', () => {
 				},
 			]),
 		).toEqual([
-			{ type: 'user', text: 'go left' },
+			{ type: 'user', source: 'steer', text: 'go left' },
 			{ type: 'assistant', text: 'ok' },
-			{ type: 'user', text: 'now right' },
+			{ type: 'user', source: 'steer', text: 'now right' },
+		]);
+	});
+
+	test('keeps back-to-back remote messages with different ids apart', () => {
+		expect(
+			foldTimeline([
+				remoteHuman('first ', 'm1'),
+				remoteHuman('message', 'm1'),
+				remoteHuman('second', 'm2'),
+			]),
+		).toEqual([
+			{ type: 'user', source: 'remote', text: 'first message' },
+			{ type: 'user', source: 'remote', text: 'second' },
+		]);
+	});
+
+	test('renders remote human chunks as their own user entries', () => {
+		expect(
+			foldTimeline([
+				agent('a'),
+				remoteHuman('from '),
+				remoteHuman('phone'),
+				steer('and steer'),
+				remoteHuman('again'),
+				agent('b'),
+			]),
+		).toEqual([
+			{ type: 'assistant', text: 'a' },
+			{ type: 'user', source: 'remote', text: 'from phone' },
+			{ type: 'user', source: 'steer', text: 'and steer' },
+			{ type: 'user', source: 'remote', text: 'again' },
+			{ type: 'assistant', text: 'b' },
 		]);
 	});
 

@@ -41,6 +41,7 @@ describe('event adapter steer messages', () => {
 
 		expect(toDisplayState(state).streamingTail).toEqual({
 			kind: 'steer',
+			source: 'steer',
 			id: 'steer-0',
 			text: 'Please add a test.',
 			createdAt: 1000,
@@ -66,6 +67,7 @@ describe('event adapter steer messages', () => {
 		expect(finalizeState(secondState, 1200).parts).toEqual([
 			{
 				kind: 'steer',
+				source: 'steer',
 				id: 'steer-0',
 				text: 'Please add a test.',
 				createdAt: 1000,
@@ -92,14 +94,52 @@ describe('event adapter steer messages', () => {
 		expect(finalizeState(secondState, 1200).parts).toEqual([
 			{
 				kind: 'steer',
+				source: 'steer',
 				id: 'steer-0',
 				text: 'First message',
 				createdAt: 1000,
 			},
 			{
 				kind: 'steer',
+				source: 'steer',
 				id: 'steer-1',
 				text: 'Second message',
+				createdAt: 1100,
+			},
+		]);
+	});
+
+	test('shows a remote human message and keeps it apart from an adjacent steer', () => {
+		const remote = {
+			sessionUpdate: 'user_message_chunk',
+			messageId: 'uuid-1',
+			content: { type: 'text', text: 'From my phone' },
+			_meta: { 'oagent/remote-human': true },
+		} satisfies SessionUpdate;
+		const steer = {
+			sessionUpdate: 'user_message_chunk',
+			content: { type: 'text', text: 'Steer' },
+			_meta: { 'oagent/steer': true },
+		} satisfies SessionUpdate;
+		const state = applyEvent(
+			applyEvent(createInitialState(), remote, 1000),
+			steer,
+			1100,
+		);
+
+		expect(finalizeState(state, 1200).parts).toEqual([
+			{
+				kind: 'steer',
+				source: 'remote',
+				id: 'steer-0',
+				text: 'From my phone',
+				createdAt: 1000,
+			},
+			{
+				kind: 'steer',
+				source: 'steer',
+				id: 'steer-1',
+				text: 'Steer',
 				createdAt: 1100,
 			},
 		]);

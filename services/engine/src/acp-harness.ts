@@ -37,8 +37,6 @@ export function makeAcpAdapterHarness(
 		/** Environment variable that overrides `defaultBinary`; none for saved harnesses. */
 		binaryEnvVar?: string;
 		args?: ReadonlyArray<string>;
-		/** Adapter-specific `_meta` sent with `newSession` and `loadSession`. */
-		sessionMeta?: Record<string, unknown>;
 		/** The adapter reports subagents as separate sessions instead of tool calls. */
 		nativeSubagents?: boolean;
 	} & AdapterEffortOptions,
@@ -145,7 +143,6 @@ export function makeAcpAdapterHarness(
 					model: undefined,
 					reasoningEffort: undefined,
 					configOptions: getConfigOptions(input.model, input.reasoningEffort),
-					sessionMeta: options.sessionMeta,
 				}),
 			steer: (input: { sessionId: string; text: string }) =>
 				acpAgent.steer(input).pipe(

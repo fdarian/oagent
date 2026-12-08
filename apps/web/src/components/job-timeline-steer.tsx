@@ -7,6 +7,11 @@ export type JobTimelineSteerProps = {
 	part: Extract<TimelinePart, { kind: 'steer' | 'user' }>;
 };
 
+function ariaLabelOf(part: JobTimelineSteerProps['part']): string {
+	if (part.kind === 'user') return 'User message';
+	return part.source === 'remote' ? 'Remote message' : 'Steer message';
+}
+
 export const JobTimelineSteer = memo(function JobTimelineSteer(
 	props: JobTimelineSteerProps,
 ) {
@@ -31,13 +36,7 @@ export const JobTimelineSteer = memo(function JobTimelineSteer(
 	}, [isExpanded, message]);
 
 	return (
-		<Message
-			from="user"
-			aria-label={
-				props.part.kind === 'steer' ? 'Steer message' : 'User message'
-			}
-			className="pb-15"
-		>
+		<Message from="user" aria-label={ariaLabelOf(props.part)} className="pb-15">
 			<MessageContent className="items-start text-left group-[.is-user]:bg-muted">
 				<p
 					ref={textRef}

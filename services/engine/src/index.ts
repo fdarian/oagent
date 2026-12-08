@@ -12,6 +12,10 @@ export {
 	AgentTypeNotFound,
 } from './agents.ts';
 export { Claude } from './claude.ts';
+export {
+	ClaudeCodeOptions,
+	ClaudeCodeSessionMetadata,
+} from './claude-code-metadata.ts';
 export { Codex } from './codex.ts';
 export { Cursor } from './cursor.ts';
 export { formatHistory } from './format/history.ts';

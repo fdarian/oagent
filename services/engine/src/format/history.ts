@@ -82,7 +82,9 @@ function formatEntry(entry: TimelineEntry): string {
 		case 'assistant':
 			return `[assistant] ${entry.text}`;
 		case 'user':
-			return `[user] ${entry.text}`;
+			return entry.source === 'remote'
+				? `[remote user] ${entry.text}`
+				: `[user] ${entry.text}`;
 		case 'tool': {
 			const name = toolLabel(entry);
 			const status = entry.status === null ? '' : ` → ${entry.status}`;
