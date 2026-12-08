@@ -6,8 +6,12 @@ import * as schema from '../db/schema.ts';
 import type { Harness } from '../harness.ts';
 import { HarnessRegistry } from '../harness-registry.ts';
 import { Jobs } from '../jobs.ts';
+import { PermissionRequests } from '../permission-requests.ts';
 import { Settings } from '../settings.ts';
-import { createTestDatabase } from '../test-database.ts';
+import {
+	createTestDatabase,
+	createTestPermissionRequests,
+} from '../test-database.ts';
 import { createOrphanedJob } from '../test-orphaned-job.ts';
 import { Worktrees } from '../worktree.ts';
 import { handleJobEvents, resolveResumeAfter } from './sse.ts';
@@ -54,14 +58,19 @@ async function createFixture() {
 		list: () => Effect.succeed([harness]),
 		listAgentTargets: () => Effect.succeed([]),
 	};
+	const dbService = {
+		db: database.db,
+		sqlite: database.sqlite,
+	} as unknown as Db['Service'];
 	const scope = Effect.runSync(Scope.make());
 	const jobs = await Effect.runPromise(
 		Jobs.make.pipe(
 			Effect.provideService(Scope.Scope, scope),
-			Effect.provideService(Db, {
-				db: database.db,
-				sqlite: database.sqlite,
-			} as unknown as Db['Service']),
+			Effect.provideService(Db, dbService),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(dbService),
+			),
 			Effect.provideService(HarnessRegistry, registry),
 			Effect.provideService(Settings, {
 				getSetting: () => undefined,

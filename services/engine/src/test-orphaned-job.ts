@@ -7,7 +7,11 @@ import type { Harness } from './harness.ts';
 import { HarnessRegistry } from './harness-registry.ts';
 import { RecoveryTimings } from './job-recovery.ts';
 import { Jobs } from './jobs.ts';
-import { createTestDatabase } from './test-database.ts';
+import { PermissionRequests } from './permission-requests.ts';
+import {
+	createTestDatabase,
+	createTestPermissionRequests,
+} from './test-database.ts';
 import { Worktrees } from './worktree.ts';
 
 /**
@@ -62,6 +66,10 @@ export async function createOrphanedJob(input: {
 		Jobs.make.pipe(
 			Effect.provideService(Scope.Scope, scope),
 			Effect.provideService(Db, database),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(database),
+			),
 			Effect.provideService(RecoveryTimings, input.timings),
 			Effect.provideService(HarnessRegistry, registry),
 			Effect.provideService(Agents, {} as Agents['Service']),

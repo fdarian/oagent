@@ -7,9 +7,13 @@ import * as schema from './db/schema.ts';
 import { type Backend, type Harness, HarnessSteerError } from './harness.ts';
 import { HarnessRegistry } from './harness-registry.ts';
 import { Jobs } from './jobs.ts';
+import { PermissionRequests } from './permission-requests.ts';
 import { Sessions } from './sessions.ts';
 import { Settings } from './settings.ts';
-import { createTestDatabase } from './test-database.ts';
+import {
+	createTestDatabase,
+	createTestPermissionRequests,
+} from './test-database.ts';
 import { WorktreeError, Worktrees } from './worktree.ts';
 
 type TestDatabase = ReturnType<typeof createTestDatabase>;
@@ -70,6 +74,10 @@ function createServices(
 		Jobs.make.pipe(
 			Effect.provideService(Scope.Scope, Effect.runSync(Scope.make())),
 			Effect.provideService(Db, dbService),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(dbService),
+			),
 			Effect.provideService(HarnessRegistry, registry),
 			Effect.provideService(Settings, settings),
 			Effect.provideService(Agents, agents),

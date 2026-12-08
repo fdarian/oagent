@@ -7,6 +7,10 @@ import { HarnessModelError, UnknownHarness } from '../harness.ts';
 import { HarnessesError } from '../harnesses.ts';
 import type { IdleExit } from '../idle.ts';
 import { JobNotFound, JobSteerError, ModelResolutionError } from '../jobs.ts';
+import {
+	PermissionNotPending,
+	PermissionOptionNotOffered,
+} from '../permission-requests.ts';
 import { SessionCostError } from '../session-costs.ts';
 import {
 	InvalidHistoryQuery,
@@ -43,6 +47,18 @@ function toProcedureError(error: unknown) {
 		});
 	}
 	if (error instanceof WorktreeError) {
+		return new ORPCError('BAD_REQUEST', {
+			message: error.message,
+			cause: error,
+		});
+	}
+	if (error instanceof PermissionNotPending) {
+		return new ORPCError('NOT_FOUND', {
+			message: error.message,
+			cause: error,
+		});
+	}
+	if (error instanceof PermissionOptionNotOffered) {
 		return new ORPCError('BAD_REQUEST', {
 			message: error.message,
 			cause: error,

@@ -1,6 +1,8 @@
 import {
 	type ClientSideConnection,
 	RequestError,
+	type RequestPermissionRequest,
+	type RequestPermissionResponse,
 	type SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import { Effect, Schema, Semaphore } from 'effect';
@@ -36,11 +38,17 @@ export type AcpTurnRecovery = {
 	maxRetries?: number;
 };
 
+/** Answers the agent's permission requests for a turn instead of auto-approving them. */
+export type AcpPermissionHandler = (
+	params: RequestPermissionRequest,
+) => Promise<RequestPermissionResponse>;
+
 export type AcpTurnConnection = {
 	conn: ClientSideConnection;
 	registerListener: (
 		sessionId: string,
 		fn: (event: SessionUpdate) => void,
+		requestPermission?: AcpPermissionHandler,
 	) => () => void;
 	extNotificationHandlers: Map<
 		string,
@@ -71,6 +79,7 @@ type AcpTurnRecoveryInput = {
 	recovery?: AcpTurnRecovery;
 	onEvent: (event: SessionUpdate) => void;
 	onExtensionEvent?: (method: string, params: unknown) => void;
+	requestPermission?: AcpPermissionHandler;
 };
 
 export type AcpTurnRecoveryController = {
@@ -139,7 +148,11 @@ export function createAcpTurnRecovery(
 			state.unregister();
 			state.current = connection;
 			state.sessionId = sessionId;
-			const unregister = connection.registerListener(sessionId, onEvent);
+			const unregister = connection.registerListener(
+				sessionId,
+				onEvent,
+				input.requestPermission,
+			);
 			if (includeExtensions && input.onExtensionEvent !== undefined) {
 				connection.extNotificationHandlers.set(
 					sessionId,

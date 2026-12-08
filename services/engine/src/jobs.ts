@@ -41,6 +41,7 @@ import {
 } from './job-recovery.ts';
 import type { JobUpdate } from './job-update.ts';
 import { ModelResolutionError, parseModelInput } from './model-input.ts';
+import { PermissionRequests } from './permission-requests.ts';
 import {
 	type WorktreeError,
 	type WorktreeRequest,
@@ -196,6 +197,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		const harnessRegistry = yield* HarnessRegistry;
 		const worktrees = yield* Worktrees;
 		const agents = yield* Agents;
+		const permissionRequests = yield* PermissionRequests;
 		const dbService = yield* Db;
 		const timings = yield* RecoveryTimings;
 		const engineStartedAt = Date.now();
@@ -1035,7 +1037,9 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					);
 				};
 
-				const closeResources = Effect.sync(() => {
+				const closeResources = Effect.gen(function* () {
+					// Resolved before the sentinel so stream consumers see the resolution.
+					yield* permissionRequests.cancelJob(input.reservation.jobId);
 					closingJobs.delete(input.reservation.jobId);
 					liveEmitters.delete(input.reservation.jobId);
 					liveFibers.delete(input.reservation.jobId);
@@ -1107,6 +1111,22 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					onSessionId,
 					onEvent,
 					onPromptDispatch: input.onPromptDispatch,
+					requestPermission:
+						input.reservation.session.permission_mode === 'ask'
+							? (params) =>
+									Effect.runPromise(
+										permissionRequests.ask({
+											jobId: input.reservation.jobId,
+											params,
+											publish: (event) =>
+												publishEvent(
+													input.reservation.internalId,
+													input.reservation.jobId,
+													event,
+												),
+										}),
+									)
+							: undefined,
 				});
 
 				const fiber = yield* Effect.forkDetach(
@@ -1794,6 +1814,18 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					staleAfter: timings.staleAfter,
 					pidAlive,
 				});
+				// A crash loses the in-memory requests; a resumed turn asks anew, and
+				// a job being ended must not leave them pending. Published (not just
+				// stored) so streams see the resolution before any terminal.
+				if (!alive && !isOwnedLocally(row.job.uuid)) {
+					for (const request of permissionRequests.pending(row.job.uuid)) {
+						publishEvent(row.job.id, row.job.uuid, {
+							sessionUpdate: 'permission_resolved',
+							requestId: request.requestId,
+							outcome: 'cancelled',
+						});
+					}
+				}
 				const decision = recoveryDecision({
 					runnerAlive: alive,
 					resumeCount: row.job.resume_count,
@@ -2054,6 +2086,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		Layer.provide(Agents.layer),
 		Layer.provide(Db.layer),
 		Layer.provide(Worktrees.layer),
+		Layer.provide(PermissionRequests.layer),
 	);
 }
 

@@ -4,6 +4,8 @@ import {
 	ClientSideConnection,
 	ndJsonStream,
 	PROTOCOL_VERSION,
+	type RequestPermissionRequest,
+	type RequestPermissionResponse,
 	type SessionConfigOption,
 	type SessionConfigSelectGroup,
 	type SessionConfigSelectOption,
@@ -17,6 +19,7 @@ import {
 	SUBAGENT_META_KEY,
 } from './acp-native-subagents.ts';
 import {
+	type AcpPermissionHandler,
 	type AcpTurnEnvironment,
 	AcpTurnFailed,
 	type AcpTurnRecovery,
@@ -71,6 +74,7 @@ type AcpConnection = {
 	registerListener: (
 		sessionId: string,
 		fn: (e: SessionUpdate) => void,
+		requestPermission?: AcpPermissionHandler,
 	) => () => void;
 	extNotificationHandlers: Map<
 		string,
@@ -358,6 +362,8 @@ export function createAcpConnection(
 
 		const listeners = new Map<string, (e: SessionUpdate) => void>();
 		const cancelledSessions = new Set<string>();
+		const permissionHandlers = new Map<string, AcpPermissionHandler>();
+		const inFlightPermissions = new Map<string, Set<() => void>>();
 		const subagents = new NativeSubagentRouter((sessionId) =>
 			listeners.has(sessionId),
 		);
@@ -366,14 +372,46 @@ export function createAcpConnection(
 			(method: string, params: unknown) => void
 		>();
 
+		/**
+		 * The agent awaits each permission answer before its prompt can finish, so
+		 * a cancel or an ended turn must answer the pending ones itself.
+		 */
+		const cancelInFlightPermissions = (sessionId: string) => {
+			const cancellers = inFlightPermissions.get(sessionId);
+			if (cancellers === undefined) return;
+			inFlightPermissions.delete(sessionId);
+			for (const cancel of cancellers) cancel();
+		};
+
+		const delegatePermission = (
+			rootSessionId: string,
+			handler: AcpPermissionHandler,
+			params: RequestPermissionRequest,
+		) =>
+			new Promise<RequestPermissionResponse>((resolve, reject) => {
+				const cancel = () => resolve({ outcome: { outcome: 'cancelled' } });
+				const cancellers = inFlightPermissions.get(rootSessionId) ?? new Set();
+				cancellers.add(cancel);
+				inFlightPermissions.set(rootSessionId, cancellers);
+				handler(params)
+					.then(resolve, reject)
+					.finally(() => cancellers.delete(cancel));
+			});
+
 		const registerListener = (
 			sessionId: string,
 			fn: (e: SessionUpdate) => void,
+			requestPermission?: AcpPermissionHandler,
 		) => {
 			listeners.set(sessionId, fn);
 			cancelledSessions.delete(sessionId);
+			if (requestPermission !== undefined) {
+				permissionHandlers.set(sessionId, requestPermission);
+			}
 			return () => {
 				listeners.delete(sessionId);
+				permissionHandlers.delete(sessionId);
+				cancelInFlightPermissions(sessionId);
 			};
 		};
 
@@ -385,8 +423,12 @@ export function createAcpConnection(
 					listeners.get(routed.rootSessionId)?.(routed.update);
 				},
 				requestPermission: async (params) => {
-					if (cancelledSessions.has(subagents.rootOf(params.sessionId)))
+					const rootSessionId = subagents.rootOf(params.sessionId);
+					if (cancelledSessions.has(rootSessionId))
 						return { outcome: { outcome: 'cancelled' } };
+					const handler = permissionHandlers.get(rootSessionId);
+					if (handler !== undefined)
+						return delegatePermission(rootSessionId, handler, params);
 					const allowAlways = params.options.find(
 						(opt) => opt.kind === 'allow_always',
 					);
@@ -472,6 +514,7 @@ export function createAcpConnection(
 			},
 			cancelPermissions: (sessionId: string) => {
 				cancelledSessions.add(sessionId);
+				cancelInFlightPermissions(sessionId);
 			},
 		};
 	});
@@ -560,6 +603,8 @@ export function runAcpTurn(
 		onSessionModel?: (model: string) => void;
 		onEvent?: (event: SessionUpdate) => void;
 		onExtensionEvent?: (method: string, params: unknown) => void;
+		/** Answers permission requests; without it the turn auto-approves them. */
+		requestPermission?: AcpPermissionHandler;
 		onPromptDispatch?: () => void;
 		/**
 		 * Called once the turn's ACP session exists. `currentConnection` follows
@@ -603,6 +648,7 @@ export function runAcpTurn(
 					}
 				},
 				onExtensionEvent: input.onExtensionEvent,
+				requestPermission: input.requestPermission,
 			});
 
 			const turn = Effect.gen(function* () {
@@ -854,6 +900,7 @@ export function makeAcpAgent(config: AcpAgentConfig) {
 			onSessionModel?: (model: string) => void;
 			onEvent?: (event: SessionUpdate) => void;
 			onExtensionEvent?: (method: string, params: unknown) => void;
+			requestPermission?: AcpPermissionHandler;
 			onPromptDispatch?: () => void;
 			configOptions?: ReadonlyArray<AcpConfigOption>;
 			sessionMeta?: Record<string, unknown>;

@@ -8,8 +8,12 @@ import { type Harness, UnknownHarness } from './harness.ts';
 import { HarnessRegistry } from './harness-registry.ts';
 import { RecoveryTimings } from './job-recovery.ts';
 import { Jobs } from './jobs.ts';
+import { PermissionRequests } from './permission-requests.ts';
 import { Settings } from './settings.ts';
-import { createTestDatabase } from './test-database.ts';
+import {
+	createTestDatabase,
+	createTestPermissionRequests,
+} from './test-database.ts';
 import { Worktrees } from './worktree.ts';
 
 function createDatabase() {
@@ -64,6 +68,10 @@ test.each([null, process.pid])(
 		const make = (harness: Harness) =>
 			Jobs.make.pipe(
 				Effect.provideService(Db, database),
+				Effect.provideService(
+					PermissionRequests,
+					createTestPermissionRequests(database),
+				),
 				Effect.provideService(HarnessRegistry, createHarnessRegistry(harness)),
 				Effect.provideService(Agents, {} as Agents['Service']),
 				Effect.provideService(Worktrees, {} as Worktrees['Service']),
@@ -166,6 +174,10 @@ describe('stranded job reconciliation', () => {
 		) =>
 			Jobs.make.pipe(
 				Effect.provideService(Db, database),
+				Effect.provideService(
+					PermissionRequests,
+					createTestPermissionRequests(database),
+				),
 				Effect.provideService(RecoveryTimings, timings),
 				Effect.provideService(
 					HarnessRegistry,
@@ -265,6 +277,10 @@ describe('stranded job reconciliation', () => {
 				Effect.gen(function* () {
 					const jobs = yield* Jobs.make.pipe(
 						Effect.provideService(Db, database),
+						Effect.provideService(
+							PermissionRequests,
+							createTestPermissionRequests(database),
+						),
 						Effect.provideService(RecoveryTimings, {
 							heartbeatInterval: 20,
 							staleAfter: 100,
@@ -398,6 +414,10 @@ describe('recovery guards', () => {
 					Effect.gen(function* () {
 						const jobs = yield* Jobs.make.pipe(
 							Effect.provideService(Db, database),
+							Effect.provideService(
+								PermissionRequests,
+								createTestPermissionRequests(database),
+							),
 							Effect.provideService(RecoveryTimings, {
 								heartbeatInterval: 60_000,
 								staleAfter: 45_000,
@@ -495,6 +515,10 @@ describe('recovery guards', () => {
 				Effect.gen(function* () {
 					const jobs = yield* Jobs.make.pipe(
 						Effect.provideService(Db, database),
+						Effect.provideService(
+							PermissionRequests,
+							createTestPermissionRequests(database),
+						),
 						Effect.provideService(RecoveryTimings, timings),
 						Effect.provideService(
 							HarnessRegistry,
@@ -548,6 +572,10 @@ describe('recovery guards', () => {
 				Effect.gen(function* () {
 					const jobs = yield* Jobs.make.pipe(
 						Effect.provideService(Db, database),
+						Effect.provideService(
+							PermissionRequests,
+							createTestPermissionRequests(database),
+						),
 						Effect.provideService(RecoveryTimings, {
 							heartbeatInterval: 60_000,
 							staleAfter: 60_000,
@@ -644,6 +672,10 @@ describe('start model reasoning effort', () => {
 						sqlite: database.sqlite,
 					} as unknown as Db['Service']),
 					Effect.provideService(
+						PermissionRequests,
+						createTestPermissionRequests(database),
+					),
+					Effect.provideService(
 						HarnessRegistry,
 						createHarnessRegistry(harness),
 					),
@@ -708,6 +740,10 @@ describe('start model reasoning effort', () => {
 						sqlite: database.sqlite,
 					} as unknown as Db['Service']),
 					Effect.provideService(
+						PermissionRequests,
+						createTestPermissionRequests(database),
+					),
+					Effect.provideService(
 						HarnessRegistry,
 						createHarnessRegistry(harness),
 					),
@@ -770,6 +806,10 @@ describe('job event persistence', () => {
 			Jobs.make.pipe(
 				Effect.provideService(Scope.Scope, Effect.runSync(Scope.make())),
 				Effect.provideService(Db, dbService),
+				Effect.provideService(
+					PermissionRequests,
+					createTestPermissionRequests(dbService),
+				),
 				Effect.provideService(HarnessRegistry, createHarnessRegistry(harness)),
 				Effect.provideService(Settings, {
 					getSetting: () => undefined,
@@ -955,6 +995,10 @@ describe('job event persistence', () => {
 			Jobs.make.pipe(
 				Effect.provideService(Scope.Scope, Effect.runSync(Scope.make())),
 				Effect.provideService(Db, dbService),
+				Effect.provideService(
+					PermissionRequests,
+					createTestPermissionRequests(dbService),
+				),
 				Effect.provideService(HarnessRegistry, createHarnessRegistry(harness)),
 				Effect.provideService(Settings, {
 					getSetting: () => undefined,
@@ -1028,6 +1072,10 @@ test('starts in a worktree and resumes the session in the same path', async () =
 				db: database.db,
 				sqlite: database.sqlite,
 			} as unknown as Db['Service']),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(database),
+			),
 			Effect.provideService(HarnessRegistry, createHarnessRegistry(harness)),
 			Effect.provideService(Settings, {
 				getSetting: () => undefined,
@@ -1112,6 +1160,10 @@ test('cancel during worktree creation never starts the reserved turn', async () 
 				db: database.db,
 				sqlite: database.sqlite,
 			} as unknown as Db['Service']),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(database),
+			),
 			Effect.provideService(HarnessRegistry, createHarnessRegistry(harness)),
 			Effect.provideService(Settings, {
 				getSetting: () => undefined,
@@ -1163,6 +1215,10 @@ test('interrupted worktree creation releases the running reservation', async () 
 				db: database.db,
 				sqlite: database.sqlite,
 			} as unknown as Db['Service']),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(database),
+			),
 			Effect.provideService(HarnessRegistry, createHarnessRegistry(harness)),
 			Effect.provideService(Settings, {
 				getSetting: () => undefined,
@@ -1223,6 +1279,10 @@ test('keeps the session busy until its completion checkpoint is saved', async ()
 				db: database.db,
 				sqlite: database.sqlite,
 			} as unknown as Db['Service']),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(database),
+			),
 			Effect.provideService(HarnessRegistry, createHarnessRegistry(harness)),
 			Effect.provideService(Settings, {
 				getSetting: () => undefined,
@@ -1280,6 +1340,10 @@ describe('custom harness model prefixes', () => {
 		Jobs.make.pipe(
 			Effect.provideService(Scope.Scope, Effect.runSync(Scope.make())),
 			Effect.provideService(Db, database),
+			Effect.provideService(
+				PermissionRequests,
+				createTestPermissionRequests(database),
+			),
 			Effect.provideService(HarnessRegistry, {
 				builtin: () => customHarness,
 				resolve,
@@ -1335,5 +1399,167 @@ describe('custom harness model prefixes', () => {
 		);
 		const done = await Effect.runPromise(jobs.wait({ jobId: started.jobId }));
 		expect(done).toMatchObject({ status: 'done', text: 'ran:m1' });
+	});
+});
+
+describe('permission requests at startup', () => {
+	const insertRequestEvent = (
+		database: ReturnType<typeof createDatabase>,
+		jobId: number,
+		requestId: string,
+	) => {
+		const event = database.db
+			.insert(schema.events)
+			.values({ job_id: jobId, type: 'permission_request' })
+			.returning()
+			.get();
+		database.db
+			.insert(schema.permissionRequestEvents)
+			.values({
+				event_id: event.id,
+				request_id: requestId,
+				tool_call: { toolCallId: 'tool-1', title: 'Run ls' },
+				options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+			})
+			.run();
+	};
+
+	test('a request left unresolved by a crash is cancelled before the job resumes', async () => {
+		const database = createDatabase();
+		const session = insertSession(database, {
+			uuid: 'crash-session',
+			title: 'Crash',
+			cwd: '/tmp',
+		});
+		database.db
+			.update(schema.sessions)
+			.set({ harness_session_id: 'ses_crash', permission_mode: 'ask' })
+			.where(eq(schema.sessions.id, session.id))
+			.run();
+		const job = database.db
+			.insert(schema.jobs)
+			.values({
+				uuid: 'crash-job',
+				status: 'running',
+				runner_pid: null,
+				prompt: 'original',
+				model: 'test',
+				session_id: session.id,
+			})
+			.returning()
+			.get();
+		insertRequestEvent(database, job.id, 'req-open');
+		insertRequestEvent(database, job.id, 'req-answered');
+		const answered = database.db
+			.insert(schema.events)
+			.values({ job_id: job.id, type: 'permission_resolved' })
+			.returning()
+			.get();
+		database.db
+			.insert(schema.permissionResolvedEvents)
+			.values({
+				event_id: answered.id,
+				request_id: 'req-answered',
+				outcome: 'selected',
+				option_id: 'allow',
+			})
+			.run();
+
+		const permissionRequests = createTestPermissionRequests(database);
+		const harness = {
+			backend: 'opencode',
+			runTurn: () => Effect.never,
+		} as unknown as Harness;
+		await Effect.runPromise(
+			Effect.scoped(
+				Jobs.make.pipe(
+					Effect.provideService(PermissionRequests, permissionRequests),
+					Effect.provideService(Db, database),
+					Effect.provideService(
+						HarnessRegistry,
+						createHarnessRegistry(harness),
+					),
+					Effect.provideService(Agents, {} as Agents['Service']),
+					Effect.provideService(Worktrees, {} as Worktrees['Service']),
+				),
+			),
+		);
+
+		const resolved = database.db
+			.select()
+			.from(schema.permissionResolvedEvents)
+			.all()
+			.filter((row) => row.request_id === 'req-open');
+		expect(resolved).toHaveLength(1);
+		expect(resolved[0]).toMatchObject({
+			outcome: 'cancelled',
+			option_id: null,
+		});
+		expect(permissionRequests.pending('crash-job')).toEqual([]);
+		database.sqlite.close();
+	});
+
+	test('a request on a job recovery gives up on is cancelled before the job errors', async () => {
+		const database = createDatabase();
+		const session = insertSession(database, {
+			uuid: 'given-up-session',
+			title: 'Given up',
+			cwd: '/tmp',
+		});
+		database.db
+			.update(schema.sessions)
+			.set({ harness_session_id: 'ses_given_up', permission_mode: 'ask' })
+			.where(eq(schema.sessions.id, session.id))
+			.run();
+		const job = database.db
+			.insert(schema.jobs)
+			.values({
+				uuid: 'given-up-job',
+				status: 'running',
+				runner_pid: null,
+				resume_count: 3,
+				prompt: 'original',
+				model: 'test',
+				session_id: session.id,
+			})
+			.returning()
+			.get();
+		insertRequestEvent(database, job.id, 'req-open');
+
+		const permissionRequests = createTestPermissionRequests(database);
+		await Effect.runPromise(
+			Effect.scoped(
+				Jobs.make.pipe(
+					Effect.provideService(PermissionRequests, permissionRequests),
+					Effect.provideService(Db, database),
+					Effect.provideService(
+						HarnessRegistry,
+						createHarnessRegistry({
+							backend: 'opencode',
+							runTurn: () => Effect.never,
+						} as unknown as Harness),
+					),
+					Effect.provideService(Agents, {} as Agents['Service']),
+					Effect.provideService(Worktrees, {} as Worktrees['Service']),
+				),
+			),
+		);
+
+		expect(
+			database.db
+				.select()
+				.from(schema.jobs)
+				.where(eq(schema.jobs.id, job.id))
+				.get()?.status,
+		).toBe('error');
+		expect(
+			database.db
+				.select()
+				.from(schema.permissionResolvedEvents)
+				.all()
+				.filter((row) => row.request_id === 'req-open'),
+		).toHaveLength(1);
+		expect(permissionRequests.pending('given-up-job')).toEqual([]);
+		database.sqlite.close();
 	});
 });

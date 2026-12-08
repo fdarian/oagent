@@ -1,6 +1,9 @@
 import { Database } from 'bun:sqlite';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
+import { Effect } from 'effect';
+import { Db } from './db/client.ts';
 import * as schema from './db/schema.ts';
+import { PermissionRequests } from './permission-requests.ts';
 
 const TEST_SCHEMA = `
 CREATE TABLE alias_presets (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -241,4 +244,10 @@ export function connectTestDatabase(databasePath: string) {
 	const sqlite = new Database(databasePath);
 	sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 	return { sqlite, db: drizzle(sqlite, { schema }) };
+}
+
+export function createTestPermissionRequests(db: Db['Service']) {
+	return Effect.runSync(
+		PermissionRequests.make.pipe(Effect.provideService(Db, db)),
+	);
 }
