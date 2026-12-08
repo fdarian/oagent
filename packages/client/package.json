@@ -9,7 +9,8 @@
 	"types": "./src/index.ts",
 	"scripts": {
 		"check:type": "tsrs --noEmit",
-		"check:lint": "biome check"
+		"check:lint": "biome check",
+		"test": "bun test"
 	},
 	"dependencies": {
 		"@agentclientprotocol/sdk": "1.7.0",
@@ -19,6 +20,7 @@
 		"@oagent/config": "workspace:*",
 		"@oagent/engine": "workspace:*",
 		"@orpc/server": "catalog:",
+		"@types/bun": "^1.4.2",
 		"effect": "catalog:",
 		"tsrs": "catalog:",
 		"typescript": "catalog:"

@@ -149,6 +149,11 @@ export type JobEvent = {
 	readonly update: SessionUpdate;
 };
 
+export type JobEventsOptions = {
+	/** Resume after this event sequence: only later events are delivered. */
+	readonly after?: number;
+};
+
 export type JobChange = {
 	readonly type: 'created' | 'status' | 'updated';
 	readonly jobId: string;

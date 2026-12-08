@@ -13,7 +13,7 @@ import {
 	rejectUntrustedRequest,
 } from './http/request-guard.ts';
 import { serveSPA } from './http/spa.ts';
-import { handleJobEvents } from './http/sse.ts';
+import { handleJobEvents, resolveResumeAfter } from './http/sse.ts';
 import { handleJobWait } from './http/wait.ts';
 import { createIdleTracker, IdleExit, trackResponseBody } from './idle.ts';
 import { Jobs } from './jobs.ts';
@@ -186,8 +186,11 @@ export class Engine extends Context.Service<Engine>()('engine', {
 						const eventsJobId = url.pathname.match(
 							/^\/jobs\/([^/]+)\/events$/,
 						)?.[1];
-						if (eventsJobId !== undefined)
-							return handleJobEvents(jobs, eventsJobId, request.signal);
+						if (eventsJobId !== undefined) {
+							const after = resolveResumeAfter(request);
+							if (after instanceof Response) return after;
+							return handleJobEvents(jobs, eventsJobId, request.signal, after);
+						}
 
 						// 5. Wait endpoint
 						const waitJobId = url.pathname.match(

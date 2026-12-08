@@ -1,5 +1,5 @@
 {
 	"extends": "@oagent/config/tsconfig-library.json",
-	"compilerOptions": { "types": [] },
+	"compilerOptions": { "types": ["bun"] },
 	"include": ["src/**/*"]
 }
