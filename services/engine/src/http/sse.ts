@@ -79,6 +79,30 @@ export function handleJobEvents(
 				return;
 			}
 
+			/**
+			 * A job run by another engine never emits live 'event' payloads here, so
+			 * whatever it persisted after the last frame sent must be replayed before
+			 * the stream is told the job is over.
+			 */
+			const finishStream = (): void => {
+				const BATCH_SIZE = 100;
+				let cursor = maxSequence;
+				while (true) {
+					const page = jobs.readEventsPage(jobId, cursor, BATCH_SIZE);
+					for (const item of page.events) {
+						if (item.sequence <= maxSequence) continue;
+						maxSequence = item.sequence;
+						safeEnqueue(encodeEvent(item.sequence, item.event));
+					}
+					if (page.nextCursor === null) break;
+					cursor = page.nextCursor;
+				}
+				safeEnqueue(encode('__terminal__'));
+				safeClose();
+				unsubscribe();
+				signal.removeEventListener('abort', onAbort);
+			};
+
 			const keepAlive = setInterval(() => {
 				safeEnqueue(': keep-alive\n\n');
 			}, 25_000);
@@ -94,10 +118,7 @@ export function handleJobEvents(
 				}
 				if (live) {
 					if (payload.type === 'terminal') {
-						safeEnqueue(encode('__terminal__'));
-						safeClose();
-						unsubscribe();
-						signal.removeEventListener('abort', onAbort);
+						finishStream();
 						return;
 					}
 					if (payload.sequence > maxSequence) {
@@ -140,7 +161,6 @@ export function handleJobEvents(
 
 				// Atomically switch to live and drain buffer
 				live = true;
-				let sawTerminal = false;
 				for (const payload of buffer) {
 					if (payload.type === 'shutdown') return;
 					if (signal.aborted) {
@@ -148,11 +168,7 @@ export function handleJobEvents(
 						return;
 					}
 					if (payload.type === 'terminal') {
-						sawTerminal = true;
-						safeEnqueue(encode('__terminal__'));
-						safeClose();
-						unsubscribe();
-						signal.removeEventListener('abort', onAbort);
+						finishStream();
 						return;
 					}
 					if (payload.sequence > maxSequence) {
@@ -166,12 +182,7 @@ export function handleJobEvents(
 				// we may have missed the emitter event. Re-check status; if terminal, close now.
 				const current = jobs.getJobMetadata(jobId);
 				if (current !== undefined && current.status !== 'running') {
-					if (!sawTerminal) {
-						safeEnqueue(encode('__terminal__'));
-					}
-					safeClose();
-					unsubscribe();
-					signal.removeEventListener('abort', onAbort);
+					finishStream();
 				}
 			})();
 		},

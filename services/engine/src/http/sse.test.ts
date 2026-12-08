@@ -336,6 +336,37 @@ describe('handleJobEvents on an orphaned running job', () => {
 		await orphan.close();
 	});
 
+	test('replays events another engine persisted before the terminal frame', async () => {
+		const orphan = await createOrphanedJob({
+			resumeCount: 0,
+			timings: {
+				heartbeatInterval: 60_000,
+				staleAfter: 60_000,
+				reconcileInterval: 40,
+			},
+			harness: idleHarness,
+		});
+		const response = handleJobEvents(
+			orphan.jobs,
+			orphan.jobId,
+			new AbortController().signal,
+			0,
+		);
+		await Bun.sleep(20);
+		const first = orphan.insertForeignEvent('plan');
+		const second = orphan.insertForeignEvent('build');
+		orphan.finishForeignJob();
+
+		const frames = await readToEnd(response);
+
+		expect(sequences(frames)).toEqual([first, second]);
+		expect(frames.at(-1)).toEqual({
+			sequence: undefined,
+			data: '__terminal__',
+		});
+		await orphan.close();
+	});
+
 	test('subscribing to a finished or unknown job is a no-op', async () => {
 		const orphan = await createOrphanedJob({
 			resumeCount: 0,

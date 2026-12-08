@@ -89,8 +89,21 @@ export function waitWithProgress(
 				};
 				const onAbort = () =>
 					fail(new DOMException('Request aborted', 'AbortError'));
+				const replayFrom = (sequence: number) => {
+					if (ctx.mcpReq._meta?.progressToken === undefined) return;
+					let cursor = sequence;
+					for (;;) {
+						const page = jobs.readEventsPage(jobId, cursor, 100);
+						for (const item of page.events) onEvent(item.event, item.sequence);
+						if (page.nextCursor === null) break;
+						cursor = page.nextCursor;
+					}
+				};
 				const finish = (outcome: 'terminal' | 'restarting' = 'terminal') => {
 					if (finished) return;
+					// A job run by another engine emits no live events here, so report
+					// what it persisted since the last one before settling.
+					if (outcome === 'terminal') replayFrom(lastSequence);
 					finished = true;
 					cleanup();
 					notifications.then(() => resolve(outcome), reject);
@@ -123,15 +136,7 @@ export function waitWithProgress(
 					} else if (replaying) buffered.push(payload);
 					else onEvent(payload.event, payload.sequence);
 				});
-				if (ctx.mcpReq._meta?.progressToken !== undefined) {
-					let cursor = 0;
-					for (;;) {
-						const page = jobs.readEventsPage(jobId, cursor, 100);
-						for (const item of page.events) onEvent(item.event, item.sequence);
-						if (page.nextCursor === null) break;
-						cursor = page.nextCursor;
-					}
-				}
+				replayFrom(0);
 				replaying = false;
 				for (const item of buffered) onEvent(item.event, item.sequence);
 				const job = jobs.getJobMetadata(jobId);

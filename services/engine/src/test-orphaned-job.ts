@@ -71,6 +71,26 @@ export async function createOrphanedJob(input: {
 	return {
 		jobs,
 		jobId: job.uuid,
+		/** Persists an event the way another engine running this job would. */
+		insertForeignEvent: (modeId: string) => {
+			const event = database.db
+				.insert(schema.events)
+				.values({ job_id: job.id, type: 'current_mode_update' })
+				.returning({ id: schema.events.id })
+				.get();
+			if (event === undefined) throw new Error('Expected inserted event');
+			database.db
+				.insert(schema.currentModeEvents)
+				.values({ event_id: event.id, current_mode_id: modeId })
+				.run();
+			return event.id;
+		},
+		finishForeignJob: () =>
+			database.db
+				.update(schema.jobs)
+				.set({ status: 'done', text: 'finished', terminated_at: new Date() })
+				.where(eq(schema.jobs.id, job.id))
+				.run(),
 		row: () =>
 			database.db
 				.select()

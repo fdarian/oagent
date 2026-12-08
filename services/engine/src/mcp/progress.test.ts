@@ -181,3 +181,40 @@ test('a wait on an orphaned running job settles when recovery gives up', async (
 	expect(result.status).toBe('error');
 	await orphan.close();
 });
+
+test('a wait on a job run by another engine reports the events it persisted', async () => {
+	const orphan = await createOrphanedJob({
+		resumeCount: 0,
+		timings: {
+			heartbeatInterval: 60_000,
+			staleAfter: 60_000,
+			reconcileInterval: 40,
+		},
+		harness: {
+			backend: 'opencode',
+			runTurn: () => Effect.never,
+		} as unknown as Harness,
+	});
+	const messages: string[] = [];
+	const ctx = {
+		mcpReq: {
+			signal: new AbortController().signal,
+			_meta: { progressToken: 'token' },
+			notify: async (notification: { params: { message: string } }) => {
+				messages.push(notification.params.message);
+			},
+		},
+	} as unknown as ServerContext;
+
+	const pending = Effect.runPromise(
+		waitWithProgress(orphan.jobs, orphan.jobId, ctx),
+	);
+	await new Promise<void>((resolve) => setTimeout(resolve, 20));
+	orphan.insertForeignEvent('plan');
+	orphan.finishForeignJob();
+	const result = await pending;
+
+	expect(result.status).toBe('done');
+	expect(messages).toEqual(['Agent is working', 'Switched to plan']);
+	await orphan.close();
+});
