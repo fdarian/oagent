@@ -199,12 +199,17 @@ describe('Claude Code session options on a turn', () => {
 		environment.database.sqlite.close();
 	});
 
-	test('a session without options sends only the subagent setting', async () => {
+	test('a session without Remote Control sends it explicitly off', async () => {
 		const environment = await createEnvironment();
 		const plain = insertSession(environment, null);
 		const optedOut = insertSession(environment, { remoteControl: false });
 		const expected = {
-			claudeCode: { options: { forwardSubagentText: true } },
+			claudeCode: {
+				options: {
+					forwardSubagentText: true,
+					settings: { remoteControlAtStartup: false },
+				},
+			},
 		};
 
 		for (const session of [plain, optedOut]) {
@@ -248,6 +253,81 @@ describe('Claude Code session options on a turn', () => {
 		expect(metadataOf(environment, session)).toEqual({
 			remoteControl: true,
 			remoteControlUrl: URL_ONE,
+		});
+
+		await environment.close();
+		environment.database.sqlite.close();
+	});
+
+	test('a failed start is recorded, annotated and kept out of the result text', async () => {
+		const environment = await createEnvironment();
+		const session = insertSession(environment, { remoteControl: true });
+
+		const job = await runJob(environment, session, 'fail-remote-control');
+
+		expect(job.result).toMatchObject({ status: 'done', text: 'done' });
+		const error =
+			"Remote Control requires a claude.ai subscription. Run 'claude auth login' to sign in.";
+		expect(metadataOf(environment, session)).toEqual({
+			remoteControl: true,
+			remoteControlError: error,
+		});
+		expect(remoteControlAnnotations(environment, job.jobId)).toEqual([
+			{ error },
+		]);
+
+		await environment.close();
+		environment.database.sqlite.close();
+	});
+
+	test('a connection announcement without a URL is recorded as an error', async () => {
+		const environment = await createEnvironment();
+		const session = insertSession(environment, { remoteControl: true });
+
+		const job = await runJob(
+			environment,
+			session,
+			'fail-remote-control-no-url',
+		);
+
+		expect(job.result).toMatchObject({ status: 'done', text: 'done' });
+		expect(metadataOf(environment, session)).toEqual({
+			remoteControl: true,
+			remoteControlError: 'Claude Code did not return a session URL.',
+		});
+
+		await environment.close();
+		environment.database.sqlite.close();
+	});
+
+	test('a later announced URL clears the recorded error', async () => {
+		const environment = await createEnvironment();
+		const session = insertSession(environment, { remoteControl: true });
+
+		await runJob(environment, session, 'fail-remote-control');
+		await runJob(environment, session, 'announce-remote-control');
+
+		expect(metadataOf(environment, session)).toEqual({
+			remoteControl: true,
+			remoteControlUrl: URL_ONE,
+		});
+
+		await environment.close();
+		environment.database.sqlite.close();
+	});
+
+	test('a failed start keeps the URL announced earlier', async () => {
+		const environment = await createEnvironment();
+		const session = insertSession(environment, {
+			remoteControl: true,
+			remoteControlUrl: URL_TWO,
+		});
+
+		await runJob(environment, session, 'fail-remote-control');
+
+		expect(metadataOf(environment, session)).toMatchObject({
+			remoteControlUrl: URL_TWO,
+			remoteControlError: expect.stringContaining('claude.ai subscription'),
 		});
 
 		await environment.close();

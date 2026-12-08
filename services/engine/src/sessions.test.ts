@@ -2088,18 +2088,13 @@ describe('Claude Code session options', () => {
 	test('rejects the options on a fork of a non-claude session before forking', async () => {
 		const database = createTestDatabase();
 		let forks = 0;
-		const services = await createServices(
-			database,
-			'opencode',
-			finishedTurn,
-			{
-				forkSession: () =>
-					Effect.sync(() => {
-						forks += 1;
-						return { sessionId: 'forked-harness' };
-					}),
-			},
-		);
+		const services = await createServices(database, 'opencode', finishedTurn, {
+			forkSession: () =>
+				Effect.sync(() => {
+					forks += 1;
+					return { sessionId: 'forked-harness' };
+				}),
+		});
 		const first = await Effect.runPromise(
 			services.sessions.start({
 				title: 'Source',

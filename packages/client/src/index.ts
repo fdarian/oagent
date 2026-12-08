@@ -2,6 +2,7 @@ export {
 	ClaudeCodeSessionMetadata,
 	decodeClaudeCodeMetadata,
 	isRemoteHumanMessage,
+	remoteControlErrorOf,
 	remoteControlUrlOf,
 } from './claude-code.ts';
 export type { AutoStartOptions } from './connection.ts';

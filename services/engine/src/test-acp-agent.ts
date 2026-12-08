@@ -16,6 +16,9 @@
  * A prompt with the text `announce-remote-control` first sends the Claude
  * adapter's Remote Control announcement, naming the URL in
  * `TEST_ACP_REMOTE_CONTROL_URL`.
+ * A prompt with the text `fail-remote-control` first sends the adapter's
+ * "Could not start Remote Control" message, `fail-remote-control-no-url` its
+ * "connected" message without a URL.
  * A prompt with the text `remote-human-message` first sends the announcement,
  * then a live `user_message_chunk` as if typed on claude.ai, then model text.
  */
@@ -137,6 +140,34 @@ new AgentSideConnection(
 							type: 'text',
 							text: JSON.stringify(sessionMetas.get(params.sessionId) ?? null),
 						},
+					},
+				});
+				return { stopReason: 'end_turn' };
+			}
+			if (
+				first?.type === 'text' &&
+				(first.text === 'fail-remote-control' ||
+					first.text === 'fail-remote-control-no-url')
+			) {
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						content: {
+							type: 'text',
+							text:
+								first.text === 'fail-remote-control'
+									? "\n\n> **Could not start Remote Control:** Remote Control requires a claude.ai subscription. Run 'claude auth login' to sign in.\n\n"
+									: '\n\n> **Remote Control connected:** Claude Code did not return a session URL.\n\n',
+						},
+					},
+				});
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						messageId: crypto.randomUUID(),
+						content: { type: 'text', text: 'done' },
 					},
 				});
 				return { stopReason: 'end_turn' };

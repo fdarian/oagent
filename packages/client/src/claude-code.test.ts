@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test';
-import { isRemoteHumanMessage, remoteControlUrlOf } from './claude-code.ts';
+import {
+	isRemoteHumanMessage,
+	remoteControlErrorOf,
+	remoteControlUrlOf,
+} from './claude-code.ts';
+import type { JobEvent } from './types.ts';
 
 const chunk = (meta?: Record<string, unknown>) => ({
 	sessionUpdate: 'agent_message_chunk' as const,
@@ -37,4 +42,38 @@ test('recognizes a user chunk annotated as typed on claude.ai', () => {
 	expect(isRemoteHumanMessage(chunk({ 'oagent/remote-human': true }))).toBe(
 		false,
 	);
+});
+
+test('reads the failure reason off an annotated update, not the URL', () => {
+	const failed = chunk({
+		'oagent/remote-control': { error: 'no subscription' },
+	});
+	expect(remoteControlErrorOf(failed)).toBe('no subscription');
+	expect(remoteControlUrlOf(failed)).toBeUndefined();
+	expect(
+		remoteControlErrorOf(
+			chunk({ 'oagent/remote-control': { url: 'https://claude.ai/code/s' } }),
+		),
+	).toBeUndefined();
+	expect(remoteControlErrorOf(chunk())).toBeUndefined();
+});
+
+test('accepts the update of a job event, including permission updates', () => {
+	const event: JobEvent = {
+		sequence: 1,
+		update: chunk({
+			'oagent/remote-control': { url: 'https://claude.ai/code/s' },
+		}),
+	};
+	expect(remoteControlUrlOf(event.update)).toBe('https://claude.ai/code/s');
+	expect(remoteControlErrorOf(event.update)).toBeUndefined();
+	expect(isRemoteHumanMessage(event.update)).toBe(false);
+
+	const resolved: JobEvent['update'] = {
+		sessionUpdate: 'permission_resolved',
+		requestId: 'r',
+		outcome: 'selected',
+	};
+	expect(remoteControlUrlOf(resolved)).toBeUndefined();
+	expect(isRemoteHumanMessage(resolved)).toBe(false);
 });

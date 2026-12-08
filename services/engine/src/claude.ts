@@ -1,11 +1,15 @@
 import { Context, Effect, Layer } from 'effect';
 import { AcpTurnFailed } from './acp-agent.ts';
 import { makeAcpAdapterHarness } from './acp-harness.ts';
-import { decodeClaudeCodeMetadata } from './claude-code-metadata.ts';
+import {
+	type ClaudeCodeSessionMetadata,
+	decodeClaudeCodeMetadata,
+} from './claude-code-metadata.ts';
 import {
 	annotateRemoteControlUpdate,
 	annotateRemoteHumanUpdate,
-	remoteControlUrlOf,
+	type RemoteControlAnnouncement,
+	remoteControlAnnouncementOf,
 } from './claude-remote-control.ts';
 import type { Harness } from './harness.ts';
 import { Settings } from './settings.ts';
@@ -27,6 +31,30 @@ const adapter = makeAcpAdapterHarness({
 
 type RunTurn = Harness['runTurn'];
 
+/** The metadata after `announcement`, or undefined when it changes nothing. */
+const withAnnouncement = (
+	metadata: ClaudeCodeSessionMetadata,
+	announcement: RemoteControlAnnouncement,
+): ClaudeCodeSessionMetadata | undefined => {
+	if (announcement.kind === 'connected') {
+		if (
+			metadata.remoteControlUrl === announcement.url &&
+			metadata.remoteControlError === undefined
+		) {
+			return undefined;
+		}
+		return {
+			remoteControl: metadata.remoteControl,
+			remoteControlUrl: announcement.url,
+		};
+	}
+	if (metadata.remoteControlError === announcement.error) return undefined;
+	return {
+		...metadata,
+		remoteControlError: announcement.error,
+	};
+};
+
 /**
  * Sends the Claude Code `_meta` the session's stored options call for and
  * records the Remote Control URL the adapter announces.
@@ -47,7 +75,7 @@ export const withClaudeCodeOptions =
 						}),
 				),
 			);
-			let knownUrl = metadata.remoteControlUrl;
+			let known = metadata;
 			const announcementTexts: string[] = [];
 			const onEvent = input.onEvent;
 			const result = yield* runTurn({
@@ -57,9 +85,8 @@ export const withClaudeCodeOptions =
 						options: {
 							// Without this the adapter keeps subagent text internal to the Agent tool call.
 							forwardSubagentText: true,
-							...(metadata.remoteControl
-								? { settings: { remoteControlAtStartup: true } }
-								: {}),
+							// Explicit off: a global Claude setting could otherwise turn it on for sessions that didn't opt in.
+							settings: { remoteControlAtStartup: metadata.remoteControl },
 						},
 					},
 				},
@@ -70,8 +97,8 @@ export const withClaudeCodeOptions =
 								onEvent?.(annotateRemoteHumanUpdate(update));
 								return;
 							}
-							const url = remoteControlUrlOf(update);
-							if (url === undefined) {
+							const announcement = remoteControlAnnouncementOf(update);
+							if (announcement === undefined) {
 								onEvent?.(update);
 								return;
 							}
@@ -81,13 +108,11 @@ export const withClaudeCodeOptions =
 							) {
 								announcementTexts.push(update.content.text);
 							}
-							onEvent?.(annotateRemoteControlUpdate(update, url));
-							if (url === knownUrl) return;
-							knownUrl = url;
-							input.onHarnessMetadata?.({
-								...metadata,
-								remoteControlUrl: url,
-							});
+							onEvent?.(annotateRemoteControlUpdate(update, announcement));
+							const next = withAnnouncement(known, announcement);
+							if (next === undefined) return;
+							known = next;
+							input.onHarnessMetadata?.(next);
 						},
 			});
 			return {

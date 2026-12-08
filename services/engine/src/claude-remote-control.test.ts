@@ -5,7 +5,7 @@ import {
 	annotateRemoteHumanUpdate,
 	REMOTE_CONTROL_META_KEY,
 	REMOTE_HUMAN_META_KEY,
-	remoteControlUrlOf,
+	remoteControlAnnouncementOf,
 } from './claude-remote-control.ts';
 
 const URL = 'https://claude.ai/code/session_01NVRyHAkcAR5A3JnZsfvbBN';
@@ -19,42 +19,71 @@ const chunk = (text: string, messageId?: string): SessionUpdate => ({
 const announcement = `\n\n> **Remote Control connected:** Continue this session from claude.ai/code or the Claude mobile app: ${URL}\n> Run /remote-control off to disconnect.\n\n`;
 const commandReply = `Remote Control is active. Continue this session from claude.ai/code or the Claude mobile app:\n\n${URL}\n\nRun /remote-control off to disconnect.`;
 
-describe('remoteControlUrlOf', () => {
+const startFailure =
+	"\n\n> **Could not start Remote Control:** Remote Control requires a claude.ai subscription. Run 'claude auth login' to sign in.\n\n";
+
+describe('remoteControlAnnouncementOf', () => {
 	test('extracts the URL from the connection announcement', () => {
-		expect(remoteControlUrlOf(chunk(announcement))).toBe(URL);
+		expect(remoteControlAnnouncementOf(chunk(announcement))).toEqual({
+			kind: 'connected',
+			url: URL,
+		});
 	});
 
 	test('extracts the URL from the /remote-control command reply', () => {
-		expect(remoteControlUrlOf(chunk(commandReply))).toBe(URL);
+		expect(remoteControlAnnouncementOf(chunk(commandReply))).toEqual({
+			kind: 'connected',
+			url: URL,
+		});
+	});
+
+	test('reads the reason off a failed start', () => {
+		expect(remoteControlAnnouncementOf(chunk(startFailure))).toEqual({
+			kind: 'failed',
+			error:
+				"Remote Control requires a claude.ai subscription. Run 'claude auth login' to sign in.",
+		});
+	});
+
+	test('treats a connection announcement without a URL as a failure', () => {
+		expect(
+			remoteControlAnnouncementOf(
+				chunk(
+					'\n\n> **Remote Control connected:** Claude Code did not return a session URL.\n\n',
+				),
+			),
+		).toEqual({
+			kind: 'failed',
+			error: 'Claude Code did not return a session URL.',
+		});
 	});
 
 	test('ignores a chunk that carries a messageId', () => {
-		expect(remoteControlUrlOf(chunk(announcement, 'msg-1'))).toBeUndefined();
+		expect(
+			remoteControlAnnouncementOf(chunk(announcement, 'msg-1')),
+		).toBeUndefined();
+		expect(
+			remoteControlAnnouncementOf(chunk(startFailure, 'msg-1')),
+		).toBeUndefined();
 	});
 
 	test('ignores model text that merely mentions Remote Control', () => {
 		expect(
-			remoteControlUrlOf(
+			remoteControlAnnouncementOf(
 				chunk('Remote Control connects you to https://claude.ai/code/x.'),
 			),
 		).toBeUndefined();
 	});
 
-	test('ignores an announcement without a URL', () => {
-		expect(
-			remoteControlUrlOf(chunk('> **Remote Control connected:** soon')),
-		).toBeUndefined();
-	});
-
 	test('ignores other update kinds and non-text content', () => {
 		expect(
-			remoteControlUrlOf({
+			remoteControlAnnouncementOf({
 				sessionUpdate: 'agent_thought_chunk',
 				content: { type: 'text', text: announcement },
 			}),
 		).toBeUndefined();
 		expect(
-			remoteControlUrlOf({
+			remoteControlAnnouncementOf({
 				sessionUpdate: 'agent_message_chunk',
 				content: { type: 'image', data: '', mimeType: 'image/png' },
 			}),
@@ -68,10 +97,21 @@ describe('annotateRemoteControlUpdate', () => {
 			...chunk(announcement),
 			_meta: { other: true },
 		} satisfies SessionUpdate;
-		expect(annotateRemoteControlUpdate(update, URL)).toEqual({
+		expect(
+			annotateRemoteControlUpdate(update, { kind: 'connected', url: URL }),
+		).toEqual({
 			...update,
 			_meta: { other: true, [REMOTE_CONTROL_META_KEY]: { url: URL } },
 		});
+	});
+
+	test('adds the reason of a failed start', () => {
+		expect(
+			annotateRemoteControlUpdate(chunk(startFailure), {
+				kind: 'failed',
+				error: 'nope',
+			})._meta,
+		).toEqual({ [REMOTE_CONTROL_META_KEY]: { error: 'nope' } });
 	});
 });
 

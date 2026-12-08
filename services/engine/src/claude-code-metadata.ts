@@ -3,6 +3,8 @@ import { Effect, Schema } from 'effect';
 export const ClaudeCodeSessionMetadata = Schema.Struct({
 	remoteControl: Schema.Boolean,
 	remoteControlUrl: Schema.optional(Schema.String),
+	/** Why Remote Control didn't start; cleared by the next announced URL. */
+	remoteControlError: Schema.optional(Schema.String),
 });
 
 export type ClaudeCodeSessionMetadata = typeof ClaudeCodeSessionMetadata.Type;
