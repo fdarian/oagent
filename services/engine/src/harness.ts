@@ -134,6 +134,8 @@ export class HarnessWatchError extends Schema.TaggedError<HarnessWatchError>()(
 
 /** Receives one turn the harness runs without being asked to. */
 export type UnsolicitedTurnSink = {
+	/** False once the turn can no longer be recorded (cancelled, failed or never opened). */
+	isOpen: () => boolean;
 	/** More of the message that started the turn, before any output. */
 	appendPrompt: (text: string) => void;
 	event: (update: SessionUpdate) => void;
@@ -147,7 +149,8 @@ export type UnsolicitedTurnHandler = (start: {
 
 export type HarnessWatchSession = (input: {
 	harnessSessionId: string;
-	harnessMetadata: unknown;
+	/** The session's current metadata; it changes while the watch runs. */
+	readHarnessMetadata: () => unknown;
 	onHarnessMetadata: (metadata: unknown) => void;
 	onTurn: UnsolicitedTurnHandler;
 }) => Effect.Effect<void, HarnessWatchError, Scope>;

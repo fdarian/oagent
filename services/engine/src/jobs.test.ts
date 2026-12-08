@@ -1657,7 +1657,7 @@ describe('external jobs', () => {
 				}),
 			),
 		);
-		expect(changes).toEqual(['created:', 'status:done']);
+		expect(changes).toEqual(['created:', 'updated:', 'status:done']);
 		environment.database.sqlite.close();
 	});
 
@@ -1882,5 +1882,51 @@ describe('external jobs', () => {
 		expect(events).toEqual(['shutdown']);
 		expect(handle.isOpen()).toBe(false);
 		environment.database.sqlite.close();
+	});
+
+	test('announces an appended prompt as a job change', async () => {
+		const environment = setup();
+		const changes: string[] = [];
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					const handle = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed ',
+						origin: 'remote',
+					});
+					jobs.subscribeJobs((change) => changes.push(change.type));
+					handle.appendPrompt('more');
+				}),
+			),
+		);
+		expect(changes).toEqual(['updated']);
+		environment.database.sqlite.close();
+	});
+
+	test('closes the handle even when recording the end fails', async () => {
+		const environment = setup();
+		const outcome = await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* environment.make();
+					const handle = yield* jobs.openExternal({
+						session: environment.session,
+						prompt: 'typed',
+						origin: 'remote',
+					});
+					environment.database.sqlite.close();
+					let thrown = false;
+					try {
+						handle.finish({ text: 'done', stopReason: 'end_turn' });
+					} catch {
+						thrown = true;
+					}
+					return { thrown, open: handle.isOpen() };
+				}),
+			),
+		);
+		expect(outcome).toEqual({ thrown: true, open: false });
 	});
 });

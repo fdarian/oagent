@@ -66,11 +66,11 @@ The same reason is on the event stream, where `remoteControlErrorOf(event.update
 
 While a turn is running, a message a person types on claude.ai arrives as a `user_message_chunk`. `isRemoteHumanMessage(event.update)` tells it apart from oagent's own prompts and steers.
 
-Between turns, the engine keeps listening. After an oagent turn on a Remote Control session ends, the engine holds the Claude adapter process and watches the session until it has been quiet for 60 minutes (a turn from oagent or from claude.ai resets the clock) or the adapter closes. While a watcher is active, an on-demand engine doesn't idle-exit.
+Between turns, the engine keeps listening. After an oagent turn on a Remote Control session finishes or is cancelled, the engine holds the Claude adapter process and watches the session until it has been quiet for 60 minutes (a turn from oagent or from claude.ai resets the clock) or the adapter closes. While a watcher is active, an on-demand engine doesn't idle-exit.
 
 A turn typed on claude.ai while nothing runs becomes a job with `origin: 'remote'`. Its `prompt` is the message the person typed, and the rest of the turn is recorded like any other job. Consumers find it through the job-list change events or `sessions.get`; `JobSummary.origin` and `JobInfo.origin` tell the two kinds apart. `oagent session history` prints a remote job's prompt as `[remote user]`, and the web UI shows it as a remote message.
 
-`sessions.send` while a remote turn is running waits for that turn to end instead of steering it; `jobs.steer` on it fails. If the engine restarts during a remote turn, the job is marked as an error, and watching resumes only after the next oagent turn on that session.
+`sessions.send` while a remote turn is running waits for that turn to end instead of steering it; `jobs.steer` on it fails. A remote turn that goes 30 minutes without any update from Claude is marked as an error, since its closing marker may never arrive. If the engine restarts during a remote turn, the job is marked as an error, and watching resumes only after the next oagent turn on that session.
 
 ## Limits
 

@@ -1187,6 +1187,81 @@ describe('native subagent sessions', () => {
 		]);
 	});
 
+	test('a cancelled turn does not cancel permission requests of later turns', async () => {
+		const permissionOutcome = await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const connection = yield* connect(true);
+					const unregister = connection.registerListener('root', () => {});
+					yield* prompt(connection, 'go');
+					connection.cancelPermissions('root');
+					unregister();
+					const received: Array<SessionUpdate> = [];
+					connection.registerIdleListener('root', (update) =>
+						received.push(update),
+					);
+					yield* prompt(connection, 'permission');
+					const last = received.at(-1);
+					if (
+						last === undefined ||
+						last.sessionUpdate !== 'agent_message_chunk' ||
+						last.content.type !== 'text'
+					) {
+						throw new Error('expected the permission outcome message');
+					}
+					return JSON.parse(last.content.text);
+				}),
+			),
+		);
+
+		expect(permissionOutcome).toEqual({
+			outcome: 'selected',
+			optionId: 'allow',
+		});
+	});
+
+	describe('updates between listeners', () => {
+		const heldUpdates = (afterTurn: (connection: AcpConnectionLike) => void) =>
+			Effect.runPromise(
+				Effect.scoped(
+					Effect.gen(function* () {
+						const connection = yield* connect(true);
+						connection.registerListener('root', () => {})();
+						yield* prompt(connection, 'go');
+						afterTurn(connection);
+						const received: Array<SessionUpdate> = [];
+						connection.registerIdleListener('root', (update) =>
+							received.push(update),
+						);
+						return received;
+					}),
+				),
+			);
+		type AcpConnectionLike = Effect.Success<ReturnType<typeof connect>>;
+
+		test('delivers what reached no listener to the idle listener that registers next', async () => {
+			const received = await heldUpdates(() => {});
+			expect(received.map((update) => update.sessionUpdate)).toContain(
+				'subagent_update',
+			);
+			expect(received).toContainEqual(
+				expect.objectContaining({
+					content: { type: 'text', text: 'child text' },
+					_meta: expect.objectContaining({
+						'oagent/subagent': { sessionId: 'child', parentSessionId: null },
+					}),
+				}),
+			);
+		});
+
+		test('drops them when a turn listener registers first', async () => {
+			const received = await heldUpdates((connection) => {
+				connection.registerListener('root', () => {});
+			});
+			expect(received).toEqual([]);
+		});
+	});
+
 	describe('ask-mode permission handlers', () => {
 		const allow = async () =>
 			({

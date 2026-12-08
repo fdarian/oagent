@@ -19,7 +19,11 @@ import { HarnessRegistry } from './harness-registry.ts';
 import { createIdleTracker, IdleExit } from './idle.ts';
 import { Jobs } from './jobs.ts';
 import { PermissionRequests } from './permission-requests.ts';
-import { SessionWatchers, SessionWatcherTimings } from './session-watchers.ts';
+import {
+	REMOTE_TURN_INACTIVITY_TIMEOUT,
+	SessionWatchers,
+	SessionWatcherTimings,
+} from './session-watchers.ts';
 import { Settings } from './settings.ts';
 import {
 	createTestDatabase,
@@ -97,6 +101,7 @@ const startEngine = (input: {
 	database: ReturnType<typeof createTestDatabase>;
 	harness: Harness;
 	ttl?: Duration.Duration;
+	remoteTurnInactivity?: Duration.Duration;
 	tracker?: ReturnType<typeof createIdleTracker>;
 }) =>
 	Effect.gen(function* () {
@@ -124,6 +129,8 @@ const startEngine = (input: {
 			Effect.provideService(HarnessRegistry, registry),
 			Effect.provideService(SessionWatcherTimings, {
 				ttl: input.ttl ?? Duration.minutes(60),
+				remoteTurnInactivity:
+					input.remoteTurnInactivity ?? REMOTE_TURN_INACTIVITY_TIMEOUT,
 			}),
 		);
 		yield* watchers.start.pipe(
@@ -373,6 +380,130 @@ describe('watcher lifetime', () => {
 		expect(environment.jobRows().map((job) => job.origin)).toEqual([
 			'oagent',
 			'oagent',
+		]);
+		environment.database.sqlite.close();
+	});
+	test('fails a remote turn that goes quiet, and reports its sink closed', async () => {
+		const environment = setup('claude', null);
+		const closedAfter: Array<boolean> = [];
+		await Effect.runPromise(
+			Effect.gen(function* () {
+				const jobs = yield* startEngine({
+					database: environment.database,
+					harness: stubHarness((input) =>
+						Effect.gen(function* () {
+							const sink = input.onTurn({ prompt: 'typed' });
+							sink.event(chunk);
+							yield* Effect.sleep(600);
+							closedAfter.push(!sink.isOpen());
+						}),
+					),
+					remoteTurnInactivity: Duration.millis(150),
+				});
+				yield* runOagentTurn(jobs, environment.reloadSession());
+				yield* pollUntil(() => environment.jobRows()[1]?.status === 'error');
+				yield* pollUntil(() => closedAfter.length === 1);
+			}).pipe(Effect.scoped),
+		);
+
+		expect(environment.jobRows()[1]).toMatchObject({
+			origin: 'remote',
+			status: 'error',
+			error_message:
+				'No activity from Claude for 30 minutes during the Remote Control turn',
+		});
+		expect(closedAfter).toEqual([true]);
+		environment.database.sqlite.close();
+	});
+
+	test('reports the sink of a cancelled remote job closed', async () => {
+		const environment = setup('claude', null);
+		const closedAfter: Array<boolean> = [];
+		await Effect.runPromise(
+			Effect.gen(function* () {
+				const jobs = yield* startEngine({
+					database: environment.database,
+					harness: stubHarness((input) =>
+						Effect.gen(function* () {
+							const sink = input.onTurn({ prompt: 'typed' });
+							yield* Effect.sleep(300);
+							closedAfter.push(!sink.isOpen());
+						}),
+					),
+				});
+				yield* runOagentTurn(jobs, environment.reloadSession());
+				yield* pollUntil(() => environment.jobRows().length === 2);
+				const remote = environment.jobRows()[1];
+				if (remote === undefined) throw new Error('Expected a remote job');
+				yield* jobs.cancel({ jobId: remote.uuid });
+				yield* pollUntil(() => closedAfter.length === 1);
+			}).pipe(Effect.scoped),
+		);
+
+		expect(closedAfter).toEqual([true]);
+		environment.database.sqlite.close();
+	});
+
+	test('does not start watching after a failed oagent turn', async () => {
+		const environment = setup('claude', null);
+		let attempts = 0;
+		await Effect.runPromise(
+			Effect.gen(function* () {
+				const harness = stubHarness(() => {
+					attempts += 1;
+					return Effect.never;
+				});
+				const jobs = yield* startEngine({
+					database: environment.database,
+					harness: {
+						...harness,
+						runTurn: () => Effect.fail(new Error('adapter crashed')),
+					} as unknown as Harness,
+				});
+				const started = yield* jobs.start({
+					session: environment.reloadSession(),
+					prompt: 'hello',
+					model: 'claude:test',
+				});
+				yield* jobs.wait({ jobId: started.jobId });
+				yield* Effect.sleep(200);
+			}).pipe(Effect.scoped),
+		);
+
+		expect(environment.jobRows().map((job) => job.status)).toEqual(['error']);
+		expect(attempts).toBe(0);
+		environment.database.sqlite.close();
+	});
+
+	test('lets the harness read the session metadata as it is now', async () => {
+		const environment = setup('claude', { remoteControl: true });
+		const reads: Array<unknown> = [];
+		await Effect.runPromise(
+			Effect.gen(function* () {
+				const jobs = yield* startEngine({
+					database: environment.database,
+					harness: stubHarness((input) =>
+						Effect.sync(() => {
+							reads.push(input.readHarnessMetadata());
+							input.onHarnessMetadata({
+								remoteControl: true,
+								remoteControlUrl: 'https://claude.ai/code/session_2',
+							});
+							reads.push(input.readHarnessMetadata());
+						}),
+					),
+				});
+				yield* runOagentTurn(jobs, environment.reloadSession());
+				yield* pollUntil(() => reads.length === 2);
+			}).pipe(Effect.scoped),
+		);
+
+		expect(reads).toEqual([
+			{ remoteControl: true },
+			{
+				remoteControl: true,
+				remoteControlUrl: 'https://claude.ai/code/session_2',
+			},
 		]);
 		environment.database.sqlite.close();
 	});

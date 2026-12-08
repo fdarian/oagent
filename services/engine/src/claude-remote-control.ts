@@ -1,4 +1,4 @@
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import type { ContentBlock, SessionUpdate } from '@agentclientprotocol/sdk';
 import { createTurnTextBuffer } from './acp-agent.ts';
 import type { ClaudeCodeSessionMetadata } from './claude-code-metadata.ts';
 import type { UnsolicitedTurnHandler, UnsolicitedTurnSink } from './harness.ts';
@@ -124,10 +124,10 @@ const withAnnouncement = (
  * records the URL or error an announcement reports through `onHarnessMetadata`.
  */
 export function createRemoteControlTracker(input: {
-	metadata: ClaudeCodeSessionMetadata;
-	onHarnessMetadata?: (metadata: unknown) => void;
+	/** The session's metadata as of now: it can change between announcements. */
+	readMetadata: () => ClaudeCodeSessionMetadata;
+	onHarnessMetadata?: (metadata: ClaudeCodeSessionMetadata) => void;
 }) {
-	let known = input.metadata;
 	const announcementTexts: string[] = [];
 	return {
 		annotate: (update: SessionUpdate): SessionUpdate => {
@@ -142,11 +142,8 @@ export function createRemoteControlTracker(input: {
 			) {
 				announcementTexts.push(update.content.text);
 			}
-			const next = withAnnouncement(known, announcement);
-			if (next !== undefined) {
-				known = next;
-				input.onHarnessMetadata?.(next);
-			}
+			const next = withAnnouncement(input.readMetadata(), announcement);
+			if (next !== undefined) input.onHarnessMetadata?.(next);
 			return annotateRemoteControlUpdate(update, announcement);
 		},
 		/** `text` without the announcements this tracker has seen. */
@@ -165,6 +162,10 @@ type OpenRemoteTurn = {
 	text: ReturnType<typeof createTurnTextBuffer>;
 };
 
+/** What a content block adds to the prompt text of the turn it starts. */
+const promptPartOf = (content: ContentBlock) =>
+	content.type === 'text' ? content.text : `[${content.type}]`;
+
 /**
  * Splits the updates of a Remote Control session between oagent turns into the
  * turns a person drives from claude.ai. The adapter forwards such a turn as
@@ -173,16 +174,19 @@ type OpenRemoteTurn = {
  * it), as it does for any turn.
  */
 export function createRemoteTurnSegmenter(input: {
-	metadata: ClaudeCodeSessionMetadata;
-	onHarnessMetadata: (metadata: unknown) => void;
+	readMetadata: () => ClaudeCodeSessionMetadata;
+	onHarnessMetadata: (metadata: ClaudeCodeSessionMetadata) => void;
 	onTurn: UnsolicitedTurnHandler;
 }): (update: SessionUpdate) => void {
 	const tracker = createRemoteControlTracker({
-		metadata: input.metadata,
+		readMetadata: input.readMetadata,
 		onHarnessMetadata: input.onHarnessMetadata,
 	});
 	let turn: OpenRemoteTurn | undefined;
 	return (update) => {
+		// A turn that can no longer be recorded (cancelled, or never opened) must
+		// not swallow the next message.
+		if (turn !== undefined && !turn.sink.isOpen()) turn = undefined;
 		if (turn === undefined) {
 			if (update.sessionUpdate !== 'user_message_chunk') {
 				// Outside a turn there is nothing to record, but an announcement can
@@ -190,20 +194,22 @@ export function createRemoteTurnSegmenter(input: {
 				tracker.annotate(update);
 				return;
 			}
-			const first = update.content;
 			turn = {
-				sink: input.onTurn({ prompt: first.type === 'text' ? first.text : '' }),
-				promptOpen: first.type === 'text',
+				sink: input.onTurn({ prompt: promptPartOf(update.content) }),
+				promptOpen: true,
 				text: createTurnTextBuffer(),
 			};
-			if (first.type !== 'text') turn.sink.event(tracker.annotate(update));
+			if (update.content.type !== 'text') {
+				turn.sink.event(tracker.annotate(update));
+			}
 			return;
 		}
-		if (update.sessionUpdate === 'user_message_chunk') {
-			if (turn.promptOpen && update.content.type === 'text') {
-				turn.sink.appendPrompt(update.content.text);
-				return;
+		if (update.sessionUpdate === 'user_message_chunk' && turn.promptOpen) {
+			turn.sink.appendPrompt(promptPartOf(update.content));
+			if (update.content.type !== 'text') {
+				turn.sink.event(tracker.annotate(update));
 			}
+			return;
 		}
 		turn.promptOpen = false;
 		turn.text.observe(update);

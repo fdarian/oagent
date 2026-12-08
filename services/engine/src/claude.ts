@@ -46,9 +46,13 @@ export const withClaudeCodeOptions =
 						}),
 				),
 			);
+			let known = metadata;
 			const tracker = createRemoteControlTracker({
-				metadata,
-				onHarnessMetadata: input.onHarnessMetadata,
+				readMetadata: () => known,
+				onHarnessMetadata: (next) => {
+					known = next;
+					input.onHarnessMetadata?.(next);
+				},
 			});
 			const onEvent = input.onEvent;
 			const result = yield* runTurn({
@@ -82,9 +86,11 @@ const withRemoteTurnWatching =
 	(acpAgent: AcpAgent['Service']): NonNullable<Harness['watchSession']> =>
 	(input) =>
 		Effect.gen(function* () {
-			const metadata = yield* decodeClaudeCodeMetadata(
-				input.harnessMetadata === undefined ? null : input.harnessMetadata,
-			).pipe(
+			const decodeCurrent = () => {
+				const current = input.readHarnessMetadata();
+				return decodeClaudeCodeMetadata(current === undefined ? null : current);
+			};
+			const metadata = yield* decodeCurrent().pipe(
 				Effect.mapError(
 					(cause) =>
 						new HarnessWatchError({
@@ -99,7 +105,8 @@ const withRemoteTurnWatching =
 				.watchSession({
 					sessionId: input.harnessSessionId,
 					onUpdate: createRemoteTurnSegmenter({
-						metadata,
+						// Already validated above; later values come from this engine's own writes.
+						readMetadata: () => Effect.runSync(decodeCurrent()),
 						onHarnessMetadata: input.onHarnessMetadata,
 						onTurn: input.onTurn,
 					}),

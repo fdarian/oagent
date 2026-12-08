@@ -1514,22 +1514,32 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 							.set({ prompt: sql`${schema.jobs.prompt} || ${text}` })
 							.where(eq(schema.jobs.id, job.internalId))
 							.run();
+						jobsEmitter.emit('change', { type: 'updated', jobId: uuid });
 					},
+					// A failed write still closes the handle, so nothing keeps feeding a
+					// job the database can't take; recovery then treats the row as an
+					// orphan. The caller sees the write error.
 					finish: (result) => {
 						if (!isOpen()) return;
-						markJobDone(job, {
-							harnessSessionId: undefined,
-							messageId: undefined,
-							text: result.text,
-							stopReason: result.stopReason,
-						});
-						externalJobs.delete(uuid);
+						try {
+							markJobDone(job, {
+								harnessSessionId: undefined,
+								messageId: undefined,
+								text: result.text,
+								stopReason: result.stopReason,
+							});
+						} finally {
+							externalJobs.delete(uuid);
+						}
 						settleWatchers(uuid);
 					},
 					fail: (message) => {
 						if (!isOpen()) return;
-						markJobFailed(job, message);
-						externalJobs.delete(uuid);
+						try {
+							markJobFailed(job, message);
+						} finally {
+							externalJobs.delete(uuid);
+						}
 					},
 				};
 			});

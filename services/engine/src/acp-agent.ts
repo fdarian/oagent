@@ -369,6 +369,19 @@ export function createAcpConnection(
 		const listeners = new Map<string, (e: SessionUpdate) => void>();
 		const idleListeners = new Map<string, (e: SessionUpdate) => void>();
 		const cancelledSessions = new Set<string>();
+		/**
+		 * Updates of a root session that reached neither a turn nor an idle
+		 * listener, held for the idle listener that registers next: a watcher
+		 * attaches asynchronously after a turn ends, and a message typed on
+		 * claude.ai in that gap must not be lost.
+		 */
+		const unclaimedUpdates = new Map<string, Array<SessionUpdate>>();
+		const UNCLAIMED_UPDATES_CAP = 500;
+		/**
+		 * Root sessions a turn listener has registered for on this connection, so
+		 * their updates are kept after the turn instead of dropped.
+		 */
+		const knownSessions = new Set<string>();
 		/** One per registering turn, so a finished turn never touches the next one's. */
 		type PermissionRegistration = {
 			handler: AcpPermissionHandler;
@@ -382,7 +395,10 @@ export function createAcpConnection(
 		 */
 		const askSessions = new Set<string>();
 		const subagents = new NativeSubagentRouter(
-			(sessionId) => listeners.has(sessionId) || idleListeners.has(sessionId),
+			(sessionId) =>
+				listeners.has(sessionId) ||
+				idleListeners.has(sessionId) ||
+				knownSessions.has(sessionId),
 		);
 		const extNotificationHandlers = new Map<
 			string,
@@ -425,6 +441,8 @@ export function createAcpConnection(
 		) => {
 			listeners.set(sessionId, fn);
 			cancelledSessions.delete(sessionId);
+			knownSessions.add(sessionId);
+			unclaimedUpdates.delete(sessionId);
 			const registration: PermissionRegistration | undefined =
 				requestPermission === undefined
 					? undefined
@@ -437,7 +455,12 @@ export function createAcpConnection(
 				askSessions.add(sessionId);
 			}
 			return () => {
-				if (listeners.get(sessionId) === fn) listeners.delete(sessionId);
+				if (listeners.get(sessionId) === fn) {
+					listeners.delete(sessionId);
+					// A cancel only applies to its own turn; later turns on the session
+					// (ones nobody prompted included) must still get permission prompts.
+					cancelledSessions.delete(sessionId);
+				}
 				if (registration === undefined) return;
 				if (permissionRegistrations.get(sessionId) === registration) {
 					permissionRegistrations.delete(sessionId);
@@ -451,6 +474,9 @@ export function createAcpConnection(
 			fn: (e: SessionUpdate) => void,
 		) => {
 			idleListeners.set(sessionId, fn);
+			const unclaimed = unclaimedUpdates.get(sessionId);
+			unclaimedUpdates.delete(sessionId);
+			if (unclaimed !== undefined) for (const update of unclaimed) fn(update);
 			return () => {
 				if (idleListeners.get(sessionId) === fn)
 					idleListeners.delete(sessionId);
@@ -465,7 +491,14 @@ export function createAcpConnection(
 					const listener =
 						listeners.get(routed.rootSessionId) ??
 						idleListeners.get(routed.rootSessionId);
-					listener?.(routed.update);
+					if (listener !== undefined) {
+						listener(routed.update);
+						return;
+					}
+					const held = unclaimedUpdates.get(routed.rootSessionId) ?? [];
+					held.push(routed.update);
+					if (held.length > UNCLAIMED_UPDATES_CAP) held.shift();
+					unclaimedUpdates.set(routed.rootSessionId, held);
 				},
 				requestPermission: async (params) => {
 					const rootSessionId = subagents.rootOf(params.sessionId);

@@ -57,11 +57,12 @@ const watchAfterTurn = (harnessMetadata: unknown) =>
 			Effect.scoped(
 				watchSession({
 					harnessSessionId: first.sessionId,
-					harnessMetadata,
+					readHarnessMetadata: () => harnessMetadata,
 					onHarnessMetadata: () => {},
 					onTurn: (start) => {
 						log.push({ start: start.prompt });
 						return {
+							isOpen: () => true,
 							appendPrompt: (text) => log.push({ appendPrompt: text }),
 							event: (update: SessionUpdate) =>
 								log.push({ event: update.sessionUpdate }),

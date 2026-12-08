@@ -20,22 +20,37 @@ import { type ExternalJobHandle, Jobs, type JobsChange } from './jobs.ts';
 /** How long a watcher outlives the last turn activity on its session. */
 export const REMOTE_CONTROL_WATCH_TTL = Duration.minutes(60);
 
+/**
+ * How long a Remote Control turn may go without a single update before it is
+ * failed: the adapter's closing `usage_update` may never come.
+ */
+export const REMOTE_TURN_INACTIVITY_TIMEOUT = Duration.minutes(30);
+
 export const SessionWatcherTimings = Context.Reference(
 	'oagent/SessionWatcherTimings',
-	{ defaultValue: () => ({ ttl: REMOTE_CONTROL_WATCH_TTL }) },
+	{
+		defaultValue: () => ({
+			ttl: REMOTE_CONTROL_WATCH_TTL,
+			remoteTurnInactivity: REMOTE_TURN_INACTIVITY_TIMEOUT,
+		}),
+	},
 );
 
 const CONNECTION_CLOSED_MESSAGE =
 	'Claude connection closed before the Remote Control turn finished';
+const TURN_INACTIVE_MESSAGE =
+	'No activity from Claude for 30 minutes during the Remote Control turn';
 
 type Watcher = {
 	lastActivity: number;
 	/** Job the session's metadata changes are announced under. */
 	lastJobId: string;
-	readonly handles: Set<ExternalJobHandle>;
+	/** Open remote turns with the time of their last update. */
+	readonly handles: Map<ExternalJobHandle, number>;
 };
 
 const noopSink: ReturnType<UnsolicitedTurnHandler> = {
+	isOpen: () => false,
 	appendPrompt: () => {},
 	event: () => {},
 	end: () => {},
@@ -103,22 +118,29 @@ export class SessionWatchers extends Context.Service<SessionWatchers>()(
 						);
 						if (Option.isNone(opened)) return noopSink;
 						const handle = opened.value;
-						input.watcher.handles.add(handle);
+						input.watcher.handles.set(handle, Date.now());
 						input.watcher.lastJobId = handle.jobId;
+						const touchTurn = () => {
+							touch();
+							if (input.watcher.handles.has(handle)) {
+								input.watcher.handles.set(handle, Date.now());
+							}
+						};
 						return {
+							isOpen: () => handle.isOpen(),
 							appendPrompt: (text) =>
 								guarded('record the Remote Control prompt', () => {
-									touch();
+									touchTurn();
 									handle.appendPrompt(text);
 								}),
 							event: (update) =>
 								guarded('record a Remote Control event', () => {
-									touch();
+									touchTurn();
 									handle.publish(update);
 								}),
 							end: (result) =>
 								guarded('finish the Remote Control turn', () => {
-									touch();
+									touchTurn();
 									handle.finish({
 										text: result.text,
 										stopReason: result.stopReason,
@@ -129,12 +151,28 @@ export class SessionWatchers extends Context.Service<SessionWatchers>()(
 					};
 
 					const hasOpenTurn = () => {
-						for (const handle of input.watcher.handles) {
+						for (const handle of input.watcher.handles.keys()) {
 							if (handle.isOpen()) return true;
 							input.watcher.handles.delete(handle);
 						}
 						return false;
 					};
+					const inactivityMs = Duration.toMillis(timings.remoteTurnInactivity);
+					const failInactiveTurns = Effect.forever(
+						Effect.gen(function* () {
+							yield* Effect.sleep(Math.min(inactivityMs / 2, 5_000));
+							for (const [handle, lastCall] of input.watcher.handles) {
+								if (!handle.isOpen()) {
+									input.watcher.handles.delete(handle);
+								} else if (Date.now() - lastCall >= inactivityMs) {
+									input.watcher.handles.delete(handle);
+									guarded('fail the inactive Remote Control turn', () =>
+										handle.fail(TURN_INACTIVE_MESSAGE),
+									);
+								}
+							}
+						}),
+					);
 					const ttlMs = Duration.toMillis(timings.ttl);
 					const quiet = Effect.gen(function* () {
 						for (;;) {
@@ -147,10 +185,16 @@ export class SessionWatchers extends Context.Service<SessionWatchers>()(
 					});
 
 					yield* input.idle.hold;
+					yield* Effect.forkScoped(failInactiveTurns);
 					yield* Effect.raceFirst(
 						input.harness({
 							harnessSessionId: input.harnessSessionId,
-							harnessMetadata: input.session.harness_metadata,
+							readHarnessMetadata: () =>
+								db
+									.select({ metadata: schema.sessions.harness_metadata })
+									.from(schema.sessions)
+									.where(eq(schema.sessions.id, input.session.id))
+									.get()?.metadata,
 							onHarnessMetadata: (metadata) =>
 								guarded('save the harness metadata', () =>
 									jobs.writeHarnessMetadata(
@@ -192,7 +236,7 @@ export class SessionWatchers extends Context.Service<SessionWatchers>()(
 								Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)
 									? Effect.void
 									: Effect.forEach(
-											Array.from(input.watcher.handles),
+											Array.from(input.watcher.handles.keys()),
 											(handle) =>
 												Effect.try({
 													try: () => handle.fail(CONNECTION_CLOSED_MESSAGE),
@@ -245,9 +289,14 @@ export class SessionWatchers extends Context.Service<SessionWatchers>()(
 						existing.lastJobId = row.job.uuid;
 						return;
 					}
-					// Only an oagent turn starts watching: a remote turn that ends because
-					// the connection closed must not reopen it.
-					if (row.job.status === 'running' || row.job.origin !== 'oagent')
+					// Only an oagent turn that finished cleanly starts watching: a remote
+					// turn that ends because the connection closed must not reopen it, and
+					// after an error the adapter may be gone, so a watch would respawn one
+					// that has no session loaded.
+					if (
+						(row.job.status !== 'done' && row.job.status !== 'cancelled') ||
+						row.job.origin !== 'oagent'
+					)
 						return;
 					const harnessSessionId = row.session.harness_session_id;
 					if (harnessSessionId === null) return;
@@ -261,7 +310,7 @@ export class SessionWatchers extends Context.Service<SessionWatchers>()(
 					const watcher: Watcher = {
 						lastActivity: Date.now(),
 						lastJobId: row.job.uuid,
-						handles: new Set(),
+						handles: new Map(),
 					};
 					watchers.set(row.session.id, watcher);
 					yield* Effect.forkIn(
