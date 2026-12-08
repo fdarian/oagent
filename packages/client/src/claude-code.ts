@@ -1,3 +1,4 @@
+import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { Effect, Schema } from 'effect';
 
 /** Shape of `SessionInfo.harnessMetadata` for sessions on the claude backend. */
@@ -17,3 +18,16 @@ export const decodeClaudeCodeMetadata = (
 	harnessMetadata === null
 		? Effect.succeed({ remoteControl: false })
 		: decodeMetadata(harnessMetadata);
+
+const RemoteControlMeta = Schema.Struct({ url: Schema.String });
+const decodeRemoteControlMeta = Schema.decodeUnknownOption(RemoteControlMeta);
+
+/** The Remote Control URL an event announces, if it is the announcement of one. */
+export const remoteControlUrlOf = (
+	update: SessionUpdate,
+): string | undefined => {
+	const meta = update._meta?.['oagent/remote-control'];
+	if (meta === undefined) return undefined;
+	const decoded = decodeRemoteControlMeta(meta);
+	return decoded._tag === 'Some' ? decoded.value.url : undefined;
+};

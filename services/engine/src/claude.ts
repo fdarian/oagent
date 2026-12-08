@@ -1,5 +1,12 @@
-import { Context, Layer } from 'effect';
+import { Context, Effect, Layer } from 'effect';
+import { AcpTurnFailed } from './acp-agent.ts';
 import { makeAcpAdapterHarness } from './acp-harness.ts';
+import { decodeClaudeCodeMetadata } from './claude-code-metadata.ts';
+import {
+	annotateRemoteControlUpdate,
+	remoteControlUrlOf,
+} from './claude-remote-control.ts';
+import type { Harness } from './harness.ts';
 import { Settings } from './settings.ts';
 
 const adapter = makeAcpAdapterHarness({
@@ -15,9 +22,63 @@ const adapter = makeAcpAdapterHarness({
 		{ value: 'max', label: 'Max' },
 	],
 	nativeSubagents: true,
-	// Without this the adapter keeps subagent text internal to the Agent tool call.
-	sessionMeta: { claudeCode: { options: { forwardSubagentText: true } } },
 });
+
+type RunTurn = Harness['runTurn'];
+
+/**
+ * Sends the Claude Code `_meta` the session's stored options call for and
+ * records the Remote Control URL the adapter announces.
+ */
+export const withClaudeCodeOptions =
+	(runTurn: RunTurn): RunTurn =>
+	(input) =>
+		Effect.gen(function* () {
+			const metadata = yield* decodeClaudeCodeMetadata(
+				input.harnessMetadata === undefined ? null : input.harnessMetadata,
+			).pipe(
+				Effect.mapError(
+					(cause) =>
+						new AcpTurnFailed({
+							code: 'INVALID_HARNESS_METADATA',
+							message: `The session's Claude Code options are invalid: ${cause.message}`,
+							cause,
+						}),
+				),
+			);
+			let knownUrl = metadata.remoteControlUrl;
+			const onEvent = input.onEvent;
+			return yield* runTurn({
+				...input,
+				sessionMeta: {
+					claudeCode: {
+						options: {
+							// Without this the adapter keeps subagent text internal to the Agent tool call.
+							forwardSubagentText: true,
+							...(metadata.remoteControl
+								? { settings: { remoteControlAtStartup: true } }
+								: {}),
+						},
+					},
+				},
+				onEvent: !metadata.remoteControl
+					? onEvent
+					: (update) => {
+							const url = remoteControlUrlOf(update);
+							if (url === undefined) {
+								onEvent?.(update);
+								return;
+							}
+							onEvent?.(annotateRemoteControlUpdate(update, url));
+							if (url === knownUrl) return;
+							knownUrl = url;
+							input.onHarnessMetadata?.({
+								...metadata,
+								remoteControlUrl: url,
+							});
+						},
+			});
+		});
 
 export const getClaudeBinary = adapter.getBinary;
 export const resolveClaudeBinary = adapter.resolveBinary;
@@ -25,7 +86,12 @@ export const createClaudeAcpConfig = adapter.createConfig;
 export const getClaudeConfigOptions = adapter.getConfigOptions;
 
 export class Claude extends Context.Service<Claude>()('oagent/Claude', {
-	make: adapter.make,
+	make: adapter.make.pipe(
+		Effect.map((harness) => ({
+			...harness,
+			runTurn: withClaudeCodeOptions(harness.runTurn),
+		})),
+	),
 }) {
 	static readonly layer = Layer.effect(Claude, Claude.make).pipe(
 		Layer.provide(adapter.acpLayer),

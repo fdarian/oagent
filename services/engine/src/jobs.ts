@@ -1092,6 +1092,17 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					});
 				};
 
+				const onHarnessMetadata = (metadata: unknown): void => {
+					db.update(schema.sessions)
+						.set({ harness_metadata: metadata })
+						.where(eq(schema.sessions.id, input.reservation.session.id))
+						.run();
+					jobsEmitter.emit('change', {
+						type: 'updated',
+						jobId: input.reservation.jobId,
+					});
+				};
+
 				// Recovery refuses to resume a job without a model, so an inline
 				// session that took the adapter's default records it here.
 				const onSessionModel =
@@ -1118,6 +1129,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					sessionId: harnessSessionId,
 					cwd: input.reservation.cwd,
 					onSessionId,
+					harnessMetadata: input.reservation.session.harness_metadata,
+					onHarnessMetadata,
 					onEvent,
 					onPromptDispatch: input.onPromptDispatch,
 					requestPermission:

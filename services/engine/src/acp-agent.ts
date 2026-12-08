@@ -937,6 +937,10 @@ export function makeAcpAgent(config: AcpAgentConfig) {
 			configOptions?: ReadonlyArray<AcpConfigOption>;
 			sessionMeta?: Record<string, unknown>;
 			recovery?: AcpTurnRecovery;
+			/** The session's stored `harness_metadata`; only the owning harness knows its shape. */
+			harnessMetadata?: unknown;
+			/** Persists a new `harness_metadata` for the session. */
+			onHarnessMetadata?: (metadata: unknown) => void;
 		}) =>
 			Effect.scoped(
 				Effect.gen(function* () {
