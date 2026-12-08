@@ -162,12 +162,14 @@ export const WithSteerMessages: Story = {
 			},
 			{
 				kind: 'steer',
+				source: 'steer',
 				id: 'steer-short',
 				text: 'Please add a test for the error case too.',
 				createdAt: Date.now() - 4000,
 			},
 			{
 				kind: 'steer',
+				source: 'steer',
 				id: 'steer-long',
 				text: 'Before you finish, keep the public API backwards compatible.\nAdd coverage for both successful and failed requests.\nUse the existing error type rather than introducing another one.\nUpdate the Storybook example so the new state can be reviewed.\nThen run the package checks and report any unrelated failures.',
 				createdAt: Date.now() - 3000,

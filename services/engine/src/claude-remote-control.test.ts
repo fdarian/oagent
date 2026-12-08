@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import {
 	annotateRemoteControlUpdate,
+	annotateRemoteHumanUpdate,
 	REMOTE_CONTROL_META_KEY,
+	REMOTE_HUMAN_META_KEY,
 	remoteControlUrlOf,
 } from './claude-remote-control.ts';
 
@@ -69,6 +71,31 @@ describe('annotateRemoteControlUpdate', () => {
 		expect(annotateRemoteControlUpdate(update, URL)).toEqual({
 			...update,
 			_meta: { other: true, [REMOTE_CONTROL_META_KEY]: { url: URL } },
+		});
+	});
+});
+
+describe('annotateRemoteHumanUpdate', () => {
+	test('marks the update and keeps its existing meta', () => {
+		const update = {
+			sessionUpdate: 'user_message_chunk',
+			messageId: 'uuid-1',
+			content: { type: 'text', text: 'hi from phone' },
+			_meta: { other: true },
+		} satisfies SessionUpdate;
+		expect(annotateRemoteHumanUpdate(update)).toEqual({
+			...update,
+			_meta: { other: true, [REMOTE_HUMAN_META_KEY]: true },
+		});
+	});
+
+	test('adds meta to an update that has none', () => {
+		const update = {
+			sessionUpdate: 'user_message_chunk',
+			content: { type: 'text', text: 'x' },
+		} satisfies SessionUpdate;
+		expect(annotateRemoteHumanUpdate(update)._meta).toEqual({
+			[REMOTE_HUMAN_META_KEY]: true,
 		});
 	});
 });

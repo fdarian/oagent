@@ -5,6 +5,7 @@ import type {
 	ToolCallStatus,
 	ToolKind,
 } from '@agentclientprotocol/sdk';
+import { REMOTE_HUMAN_META_KEY } from '../claude-remote-control.ts';
 import type { JobUpdate, PermissionResolvedUpdate } from '../job-update.ts';
 
 export type ToolEntry = {
@@ -17,9 +18,12 @@ export type ToolEntry = {
 	target: string | null;
 };
 
+/** `steer` is a message sent through oagent; `remote` was typed on claude.ai. */
+export type UserSource = 'steer' | 'remote';
+
 export type TimelineEntry =
 	| { type: 'assistant'; text: string }
-	| { type: 'user'; text: string }
+	| { type: 'user'; source: UserSource; text: string }
 	| ToolEntry
 	| { type: 'plan'; entries: PlanEntry[] }
 	| { type: 'notice'; severity: NoticeSeverity; title: string }
@@ -49,10 +53,12 @@ function rawInputPath(rawInput: unknown): string | null {
 	return null;
 }
 
-function isSteer(event: {
+function userSourceOf(event: {
 	_meta?: { [key: string]: unknown } | null;
-}): boolean {
-	return event._meta?.[STEER_META_KEY] === true;
+}): UserSource | undefined {
+	if (event._meta?.[STEER_META_KEY] === true) return 'steer';
+	if (event._meta?.[REMOTE_HUMAN_META_KEY] === true) return 'remote';
+	return undefined;
 }
 
 /**
@@ -67,24 +73,36 @@ export function foldTimeline(events: readonly JobUpdate[]): TimelineEntry[] {
 	// never replaces one.
 	const locationTargets = new Set<string>();
 
-	const appendText = (type: 'assistant' | 'user', text: string) => {
+	const appendAssistant = (text: string) => {
 		if (text === '') return;
 		const last = entries[entries.length - 1];
-		if (last?.type === type) {
+		if (last?.type === 'assistant') {
 			last.text += text;
 			return;
 		}
-		entries.push({ type, text });
+		entries.push({ type: 'assistant', text });
+	};
+
+	const appendUser = (source: UserSource, text: string) => {
+		if (text === '') return;
+		const last = entries[entries.length - 1];
+		if (last?.type === 'user' && last.source === source) {
+			last.text += text;
+			return;
+		}
+		entries.push({ type: 'user', source, text });
 	};
 
 	for (const event of events) {
 		switch (event.sessionUpdate) {
 			case 'agent_message_chunk':
-				appendText('assistant', blockText(event.content));
+				appendAssistant(blockText(event.content));
 				break;
-			case 'user_message_chunk':
-				if (isSteer(event)) appendText('user', blockText(event.content));
+			case 'user_message_chunk': {
+				const source = userSourceOf(event);
+				if (source !== undefined) appendUser(source, blockText(event.content));
 				break;
+			}
 			case 'tool_call':
 			case 'tool_call_update': {
 				const existing = toolEntries.get(event.toolCallId);

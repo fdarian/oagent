@@ -1,6 +1,7 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 
 export const REMOTE_CONTROL_META_KEY = 'oagent/remote-control';
+export const REMOTE_HUMAN_META_KEY = 'oagent/remote-human';
 
 const ANNOUNCEMENT_MARKERS = [
 	'**Remote Control connected:**',
@@ -36,5 +37,19 @@ export function annotateRemoteControlUpdate(
 	return {
 		...update,
 		_meta: { ...update._meta, [REMOTE_CONTROL_META_KEY]: { url } },
+	};
+}
+
+/**
+ * `update` marked as typed by a person on claude.ai. Only valid for updates the
+ * adapter forwarded live: it never echoes oagent's own prompt, and history
+ * replay is filtered out before the wrapper sees it.
+ */
+export function annotateRemoteHumanUpdate(
+	update: SessionUpdate,
+): SessionUpdate {
+	return {
+		...update,
+		_meta: { ...update._meta, [REMOTE_HUMAN_META_KEY]: true },
 	};
 }

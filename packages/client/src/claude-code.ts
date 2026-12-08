@@ -31,3 +31,8 @@ export const remoteControlUrlOf = (
 	const decoded = decodeRemoteControlMeta(meta);
 	return decoded._tag === 'Some' ? decoded.value.url : undefined;
 };
+
+/** Whether a person typed this user message on claude.ai while Remote Control was on. */
+export const isRemoteHumanMessage = (update: SessionUpdate): boolean =>
+	update.sessionUpdate === 'user_message_chunk' &&
+	update._meta?.['oagent/remote-human'] === true;

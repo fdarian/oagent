@@ -11,6 +11,7 @@ import { Claude } from './claude.ts';
 import { Db } from './db/client.ts';
 import * as schema from './db/schema.ts';
 import { HarnessRegistry } from './harness-registry.ts';
+import { foldTimeline } from './history/timeline.ts';
 import { Jobs } from './jobs.ts';
 import { PermissionRequests } from './permission-requests.ts';
 import {
@@ -156,6 +157,13 @@ const remoteControlAnnotations = (environment: Environment, jobId: string) =>
 		.map((row) => row.meta?.['oagent/remote-control'])
 		.filter((annotation) => annotation !== undefined);
 
+const timelineOf = (environment: Environment, jobId: string) =>
+	foldTimeline(
+		environment.jobs
+			.readEventsPage(jobId, 0, 500)
+			.events.map((entry) => entry.event),
+	);
+
 const reportedMeta = (result: { status: string; text?: string }) => {
 	if (result.status !== 'done' || result.text === undefined) {
 		throw new Error(`Turn did not finish: ${JSON.stringify(result)}`);
@@ -250,6 +258,80 @@ describe('Claude Code session options on a turn', () => {
 
 		expect(metadataOf(environment, session)).toBeNull();
 		expect(remoteControlAnnotations(environment, job.jobId)).toEqual([]);
+
+		await environment.close();
+		environment.database.sqlite.close();
+	});
+
+	test('the announcement stays out of the result text but in the events', async () => {
+		const environment = await createEnvironment();
+		const session = insertSession(environment, { remoteControl: true });
+
+		const job = await runJob(environment, session, 'announce-remote-control');
+
+		expect(job.result).toMatchObject({ status: 'done', text: 'done' });
+		expect(remoteControlAnnotations(environment, job.jobId)).toEqual([
+			{ url: URL_ONE },
+		]);
+
+		await environment.close();
+		environment.database.sqlite.close();
+	});
+
+	test('the announcement is kept in the result text without Remote Control', async () => {
+		const environment = await createEnvironment();
+		const session = insertSession(environment, null);
+
+		const job = await runJob(environment, session, 'announce-remote-control');
+
+		expect(job.result).toMatchObject({
+			status: 'done',
+			text: expect.stringContaining('Remote Control connected'),
+		});
+
+		await environment.close();
+		environment.database.sqlite.close();
+	});
+
+	test('a message typed on claude.ai is stored annotated and rendered as a user entry', async () => {
+		const environment = await createEnvironment();
+		const session = insertSession(environment, { remoteControl: true });
+
+		const job = await runJob(environment, session, 'remote-human-message');
+
+		const userChunks = environment.jobs
+			.readEventsPage(job.jobId, 0, 500)
+			.events.map((entry) => entry.event)
+			.filter((event) => event.sessionUpdate === 'user_message_chunk');
+		expect(userChunks.map((event) => event._meta)).toEqual([
+			{ 'oagent/remote-human': true },
+		]);
+		expect(timelineOf(environment, job.jobId)).toContainEqual({
+			type: 'user',
+			source: 'remote',
+			text: 'typed on claude.ai',
+		});
+
+		await environment.close();
+		environment.database.sqlite.close();
+	});
+
+	test('user chunks are left unmarked when Remote Control was not requested', async () => {
+		const environment = await createEnvironment();
+		const session = insertSession(environment, null);
+
+		const job = await runJob(environment, session, 'remote-human-message');
+
+		const userChunks = environment.jobs
+			.readEventsPage(job.jobId, 0, 500)
+			.events.map((entry) => entry.event)
+			.filter((event) => event.sessionUpdate === 'user_message_chunk');
+		expect(userChunks.map((event) => event._meta)).toEqual([undefined]);
+		expect(
+			timelineOf(environment, job.jobId).filter(
+				(entry) => entry.type === 'user',
+			),
+		).toEqual([]);
 
 		await environment.close();
 		environment.database.sqlite.close();

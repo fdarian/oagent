@@ -16,6 +16,8 @@
  * A prompt with the text `announce-remote-control` first sends the Claude
  * adapter's Remote Control announcement, naming the URL in
  * `TEST_ACP_REMOTE_CONTROL_URL`.
+ * A prompt with the text `remote-human-message` first sends the announcement,
+ * then a live `user_message_chunk` as if typed on claude.ai, then model text.
  */
 import {
 	AgentSideConnection,
@@ -139,7 +141,11 @@ new AgentSideConnection(
 				});
 				return { stopReason: 'end_turn' };
 			}
-			if (first?.type === 'text' && first.text === 'announce-remote-control') {
+			if (
+				first?.type === 'text' &&
+				(first.text === 'announce-remote-control' ||
+					first.text === 'remote-human-message')
+			) {
 				await conn.sessionUpdate({
 					sessionId: params.sessionId,
 					update: {
@@ -150,6 +156,16 @@ new AgentSideConnection(
 						},
 					},
 				});
+				if (first.text === 'remote-human-message') {
+					await conn.sessionUpdate({
+						sessionId: params.sessionId,
+						update: {
+							sessionUpdate: 'user_message_chunk',
+							messageId: crypto.randomUUID(),
+							content: { type: 'text', text: 'typed on claude.ai' },
+						},
+					});
+				}
 				await conn.sessionUpdate({
 					sessionId: params.sessionId,
 					update: {

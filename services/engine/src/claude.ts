@@ -4,6 +4,7 @@ import { makeAcpAdapterHarness } from './acp-harness.ts';
 import { decodeClaudeCodeMetadata } from './claude-code-metadata.ts';
 import {
 	annotateRemoteControlUpdate,
+	annotateRemoteHumanUpdate,
 	remoteControlUrlOf,
 } from './claude-remote-control.ts';
 import type { Harness } from './harness.ts';
@@ -47,8 +48,9 @@ export const withClaudeCodeOptions =
 				),
 			);
 			let knownUrl = metadata.remoteControlUrl;
+			const announcementTexts: string[] = [];
 			const onEvent = input.onEvent;
-			return yield* runTurn({
+			const result = yield* runTurn({
 				...input,
 				sessionMeta: {
 					claudeCode: {
@@ -64,10 +66,20 @@ export const withClaudeCodeOptions =
 				onEvent: !metadata.remoteControl
 					? onEvent
 					: (update) => {
+							if (update.sessionUpdate === 'user_message_chunk') {
+								onEvent?.(annotateRemoteHumanUpdate(update));
+								return;
+							}
 							const url = remoteControlUrlOf(update);
 							if (url === undefined) {
 								onEvent?.(update);
 								return;
+							}
+							if (
+								update.sessionUpdate === 'agent_message_chunk' &&
+								update.content.type === 'text'
+							) {
+								announcementTexts.push(update.content.text);
 							}
 							onEvent?.(annotateRemoteControlUpdate(update, url));
 							if (url === knownUrl) return;
@@ -78,6 +90,13 @@ export const withClaudeCodeOptions =
 							});
 						},
 			});
+			return {
+				...result,
+				text: announcementTexts.reduce(
+					(text, announcement) => text.replace(announcement, ''),
+					result.text,
+				),
+			};
 		});
 
 export const getClaudeBinary = adapter.getBinary;

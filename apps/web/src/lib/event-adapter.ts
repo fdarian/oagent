@@ -27,9 +27,18 @@ export type TimelineToolPart = {
 	durationMs?: number;
 };
 
+/** `remote` was typed on claude.ai while Remote Control was on. */
+export type SteerSource = 'steer' | 'remote';
+
 export type TimelinePart =
 	| { kind: 'text'; id: string; text: string; createdAt: number }
-	| { kind: 'steer'; id: string; text: string; createdAt: number }
+	| {
+			kind: 'steer';
+			source: SteerSource;
+			id: string;
+			text: string;
+			createdAt: number;
+	  }
 	| { kind: 'user'; id: string; text: string; createdAt: number }
 	| {
 			kind: 'reasoning';
@@ -110,6 +119,7 @@ type OpenText = {
 
 type OpenSteer = {
 	kind: 'steer';
+	source: SteerSource;
 	id: string;
 	text: string;
 	createdAt: number;
@@ -125,16 +135,11 @@ type OpenReasoning = {
 	messageId?: string | null;
 };
 
-type UserMessageChunk = Extract<
-	JobUpdate,
-	{ sessionUpdate: 'user_message_chunk' }
->;
-
-function isSteerMessageChunk(event: JobUpdate): event is UserMessageChunk {
-	return (
-		event.sessionUpdate === 'user_message_chunk' &&
-		event._meta?.['oagent/steer'] === true
-	);
+function steerSourceOf(event: JobUpdate): SteerSource | undefined {
+	if (event.sessionUpdate !== 'user_message_chunk') return undefined;
+	if (event._meta?.['oagent/steer'] === true) return 'steer';
+	if (event._meta?.['oagent/remote-human'] === true) return 'remote';
+	return undefined;
 }
 
 function shouldContinueAccumulating(
@@ -241,6 +246,7 @@ function flushOpenSteer(state: TimelineReduceState): TimelineReduceState {
 			...state.parts,
 			{
 				kind: 'steer',
+				source: state.openSteer.source,
 				id: state.openSteer.id,
 				text: state.openSteer.text,
 				createdAt: state.openSteer.createdAt,
@@ -288,7 +294,8 @@ function applyTimelineEvent(
 	event: JobUpdate,
 	createdAt: number,
 ): TimelineReduceState {
-	const isSteerChunk = isSteerMessageChunk(event);
+	const steerSource = steerSourceOf(event);
+	const isSteerChunk = steerSource !== undefined;
 	const isAccumulatingChunk =
 		event.sessionUpdate === 'agent_message_chunk' ||
 		event.sessionUpdate === 'agent_thought_chunk' ||
@@ -427,7 +434,10 @@ function applyTimelineEvent(
 		return nextState;
 	}
 
-	if (isSteerChunk) {
+	if (
+		event.sessionUpdate === 'user_message_chunk' &&
+		steerSource !== undefined
+	) {
 		const chunkMessageId = event.messageId;
 		const contentBlock = event.content;
 		const chunkText =
@@ -436,10 +446,9 @@ function applyTimelineEvent(
 		nextState = flushOpenText(nextState);
 		nextState = flushOpenReasoning(nextState, createdAt);
 
-		const shouldContinue = shouldContinueAccumulating(
-			nextState.openSteer,
-			chunkMessageId,
-		);
+		const shouldContinue =
+			nextState.openSteer?.source === steerSource &&
+			shouldContinueAccumulating(nextState.openSteer, chunkMessageId);
 		if (!shouldContinue && nextState.openSteer !== null) {
 			nextState = flushOpenSteer(nextState);
 		}
@@ -450,6 +459,7 @@ function applyTimelineEvent(
 					...nextState,
 					openSteer: {
 						kind: 'steer',
+						source: steerSource,
 						id: makeId('steer', nextState.idCounter),
 						text: chunkText,
 						createdAt,
@@ -462,6 +472,7 @@ function applyTimelineEvent(
 					...nextState,
 					openSteer: {
 						kind: 'steer',
+						source: nextState.openSteer.source,
 						id: nextState.openSteer.id,
 						text: nextState.openSteer.text + chunkText,
 						createdAt: nextState.openSteer.createdAt,
@@ -474,6 +485,7 @@ function applyTimelineEvent(
 				...nextState,
 				openSteer: {
 					kind: 'steer',
+					source: nextState.openSteer.source,
 					id: nextState.openSteer.id,
 					text: nextState.openSteer.text,
 					createdAt: nextState.openSteer.createdAt,
@@ -1559,6 +1571,7 @@ function toTimelineDisplay(
 			: state.openSteer !== null
 				? {
 						kind: 'steer',
+						source: state.openSteer.source,
 						id: state.openSteer.id,
 						text: state.openSteer.text,
 						createdAt: state.openSteer.createdAt,
