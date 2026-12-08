@@ -59,13 +59,16 @@ function parseJobFrame(frame: Sse.Event) {
 	});
 }
 
+/**
+ * Body read failures are `OagentUnavailableError` (retryable); SSE decode
+ * failures (oversized event, `retry:` directive) are permanent and surface as
+ * `INVALID_EVENT`.
+ */
 export function decodeSseBody<E>(
 	body: Stream.Stream<Uint8Array, E>,
 	url: string,
 ) {
 	return body.pipe(
-		Stream.decodeText(),
-		Stream.pipeThroughChannel(Sse.decode()),
 		Stream.mapError(
 			(cause) =>
 				new OagentUnavailableError({
@@ -73,6 +76,13 @@ export function decodeSseBody<E>(
 					message: `Event stream from ${url} failed`,
 					cause,
 				}),
+		),
+		Stream.decodeText(),
+		Stream.pipeThroughChannel(Sse.decode<OagentUnavailableError, unknown>()),
+		Stream.mapError((error) =>
+			error instanceof OagentUnavailableError
+				? error
+				: invalidFrame(`Invalid event stream from ${url}: ${error._tag}`),
 		),
 	);
 }

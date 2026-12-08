@@ -221,6 +221,19 @@ test('a frame with an empty id fails the stream without retrying', async () => {
 	expect(engine.requests).toHaveLength(1);
 });
 
+test('an oversized SSE event fails the stream without reconnecting', async () => {
+	const engine = stubEngine((_attempt, controller) => {
+		send(controller, `data: ${'x'.repeat(11 * 1024 * 1024)}`);
+		controller.close();
+	});
+
+	const error = await Effect.runPromise(collect(engine.url).pipe(Effect.flip));
+
+	expect(error).toBeInstanceOf(OagentRequestError);
+	expect((error as OagentRequestError).code).toBe('INVALID_EVENT');
+	expect(engine.requests).toHaveLength(1);
+});
+
 const unavailable = () =>
 	new OagentUnavailableError({ url: 'http://stub', message: 'down' });
 
