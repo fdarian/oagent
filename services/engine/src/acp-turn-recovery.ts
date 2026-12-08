@@ -38,9 +38,14 @@ export type AcpTurnRecovery = {
 	maxRetries?: number;
 };
 
-/** Answers the agent's permission requests for a turn instead of auto-approving them. */
+/**
+ * Answers the agent's permission requests for a turn instead of auto-approving
+ * them. The signal aborts when the connection answers the request itself
+ * (cancel or turn end), so the handler can settle its own bookkeeping.
+ */
 export type AcpPermissionHandler = (
 	params: RequestPermissionRequest,
+	signal: AbortSignal,
 ) => Promise<RequestPermissionResponse>;
 
 export type AcpTurnConnection = {
@@ -59,6 +64,8 @@ export type AcpTurnConnection = {
 	processExited?: Promise<number>;
 	close?: () => void;
 	cancelPermissions?: (sessionId: string) => void;
+	/** Whether the session's turn is waiting on a consumer-answered permission request. */
+	hasInFlightPermissions?: (sessionId: string) => boolean;
 };
 
 export type AcpTurnEnvironment = AcpTurnConnection & {
@@ -462,7 +469,13 @@ export function createAcpTurnRecovery(
 					if (!state.promptDispatched) continue;
 
 					const closed = signal === 'closed';
+					// A turn waiting on a human is not stalled; the clock restarts once
+					// the last request is answered.
+					const awaitingPermission =
+						observed.hasInFlightPermissions?.(sessionId) === true;
+					if (awaitingPermission) state.lastEventAt = Date.now();
 					const stalled =
+						!awaitingPermission &&
 						Date.now() - state.lastEventAt >= recoveryStallTimeout;
 					if (!closed && !stalled) continue;
 

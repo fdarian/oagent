@@ -64,34 +64,37 @@ export class PermissionRequests extends Context.Service<PermissionRequests>()(
 				resolved: Omit<PermissionResolvedUpdate, 'sessionUpdate' | 'requestId'>,
 				response: RequestPermissionResponse,
 			) =>
-				Effect.gen(function* () {
+				Effect.sync(() => {
 					entries.delete(requestId);
 					// Written before the answer is delivered so consumers never see the
 					// turn continue while the request still looks pending.
-					yield* Effect.sync(() =>
-						entry.publish({
-							sessionUpdate: 'permission_resolved',
-							requestId,
-							...resolved,
-						}),
-					);
-					yield* Deferred.succeed(entry.deferred, response);
-				});
+					entry.publish({
+						sessionUpdate: 'permission_resolved',
+						requestId,
+						...resolved,
+					});
+				}).pipe(
+					// The agent awaits the answer, so a failed publish must not strand it.
+					Effect.ensuring(Deferred.succeed(entry.deferred, response)),
+				);
 
 			const ask = (input: {
 				jobId: string;
 				params: RequestPermissionRequest;
 				publish: (event: JobUpdate) => void;
+				/** Aborting settles the request as cancelled: the agent no longer awaits an answer. */
+				signal?: AbortSignal;
 			}) =>
 				Effect.gen(function* () {
 					const requestId = randomUUIDv7();
 					const deferred = yield* Deferred.make<RequestPermissionResponse>();
-					entries.set(requestId, {
+					const entry: PendingEntry = {
 						jobId: input.jobId,
 						options: input.params.options,
 						deferred,
 						publish: input.publish,
-					});
+					};
+					entries.set(requestId, entry);
 					yield* Effect.sync(() =>
 						input.publish({
 							sessionUpdate: 'permission_request',
@@ -100,7 +103,37 @@ export class PermissionRequests extends Context.Service<PermissionRequests>()(
 							options: input.params.options,
 						}),
 					);
-					return yield* Deferred.await(deferred);
+					const signal = input.signal;
+					if (signal === undefined) return yield* Deferred.await(deferred);
+					const cancelOnAbort = Effect.callback<void>((resume) => {
+						if (signal.aborted) {
+							resume(Effect.void);
+							return;
+						}
+						const onAbort = () => resume(Effect.void);
+						signal.addEventListener('abort', onAbort, { once: true });
+						return Effect.sync(() =>
+							signal.removeEventListener('abort', onAbort),
+						);
+					}).pipe(
+						Effect.andThen(
+							Effect.suspend(() =>
+								entries.get(requestId) === entry
+									? settle(
+											requestId,
+											entry,
+											{ outcome: 'cancelled' },
+											CANCELLED,
+										)
+									: Effect.void,
+							),
+						),
+						Effect.andThen(Deferred.await(deferred)),
+					);
+					return yield* Effect.raceFirst(
+						Deferred.await(deferred),
+						cancelOnAbort,
+					);
 				});
 
 			const respond = (input: {
@@ -152,7 +185,19 @@ export class PermissionRequests extends Context.Service<PermissionRequests>()(
 				Effect.forEach(
 					[...entries].filter((entry) => entry[1].jobId === jobId),
 					(entry) =>
-						settle(entry[0], entry[1], { outcome: 'cancelled' }, CANCELLED),
+						settle(
+							entry[0],
+							entry[1],
+							{ outcome: 'cancelled' },
+							CANCELLED,
+						).pipe(
+							Effect.catchCause((cause) =>
+								Effect.logError(
+									`Could not record the cancelled permission request ${entry[0]}`,
+									cause,
+								),
+							),
+						),
 					{ discard: true },
 				);
 

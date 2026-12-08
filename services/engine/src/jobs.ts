@@ -1039,7 +1039,16 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 
 				const closeResources = Effect.gen(function* () {
 					// Resolved before the sentinel so stream consumers see the resolution.
-					yield* permissionRequests.cancelJob(input.reservation.jobId);
+					yield* permissionRequests
+						.cancelJob(input.reservation.jobId)
+						.pipe(
+							Effect.catchCause((cause) =>
+								Effect.logError(
+									`Could not cancel the permission requests of job ${input.reservation.jobId}`,
+									cause,
+								),
+							),
+						);
 					closingJobs.delete(input.reservation.jobId);
 					liveEmitters.delete(input.reservation.jobId);
 					liveFibers.delete(input.reservation.jobId);
@@ -1113,11 +1122,12 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					onPromptDispatch: input.onPromptDispatch,
 					requestPermission:
 						input.reservation.session.permission_mode === 'ask'
-							? (params) =>
+							? (params, signal) =>
 									Effect.runPromise(
 										permissionRequests.ask({
 											jobId: input.reservation.jobId,
 											params,
+											signal,
 											publish: (event) =>
 												publishEvent(
 													input.reservation.internalId,

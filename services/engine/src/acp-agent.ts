@@ -94,6 +94,7 @@ type AcpConnection = {
 	processExited: Promise<number>;
 	close: () => void;
 	cancelPermissions: (sessionId: string) => void;
+	hasInFlightPermissions: (sessionId: string) => boolean;
 };
 
 export class AcpSteerError extends Schema.TaggedError<AcpSteerError>()(
@@ -362,8 +363,18 @@ export function createAcpConnection(
 
 		const listeners = new Map<string, (e: SessionUpdate) => void>();
 		const cancelledSessions = new Set<string>();
-		const permissionHandlers = new Map<string, AcpPermissionHandler>();
-		const inFlightPermissions = new Map<string, Set<() => void>>();
+		/** One per registering turn, so a finished turn never touches the next one's. */
+		type PermissionRegistration = {
+			handler: AcpPermissionHandler;
+			inFlight: Set<() => void>;
+		};
+		const permissionRegistrations = new Map<string, PermissionRegistration>();
+		/**
+		 * Root sessions whose latest turn answers permissions itself. Kept after
+		 * the turn ends so a native subagent outliving it is refused, not
+		 * auto-approved.
+		 */
+		const askSessions = new Set<string>();
 		const subagents = new NativeSubagentRouter((sessionId) =>
 			listeners.has(sessionId),
 		);
@@ -376,26 +387,29 @@ export function createAcpConnection(
 		 * The agent awaits each permission answer before its prompt can finish, so
 		 * a cancel or an ended turn must answer the pending ones itself.
 		 */
-		const cancelInFlightPermissions = (sessionId: string) => {
-			const cancellers = inFlightPermissions.get(sessionId);
-			if (cancellers === undefined) return;
-			inFlightPermissions.delete(sessionId);
+		const cancelInFlightPermissions = (
+			registration: PermissionRegistration,
+		) => {
+			const cancellers = [...registration.inFlight];
+			registration.inFlight.clear();
 			for (const cancel of cancellers) cancel();
 		};
 
 		const delegatePermission = (
-			rootSessionId: string,
-			handler: AcpPermissionHandler,
+			registration: PermissionRegistration,
 			params: RequestPermissionRequest,
 		) =>
 			new Promise<RequestPermissionResponse>((resolve, reject) => {
-				const cancel = () => resolve({ outcome: { outcome: 'cancelled' } });
-				const cancellers = inFlightPermissions.get(rootSessionId) ?? new Set();
-				cancellers.add(cancel);
-				inFlightPermissions.set(rootSessionId, cancellers);
-				handler(params)
+				const controller = new AbortController();
+				const cancel = () => {
+					controller.abort();
+					resolve({ outcome: { outcome: 'cancelled' } });
+				};
+				registration.inFlight.add(cancel);
+				registration
+					.handler(params, controller.signal)
 					.then(resolve, reject)
-					.finally(() => cancellers.delete(cancel));
+					.finally(() => registration.inFlight.delete(cancel));
 			});
 
 		const registerListener = (
@@ -405,13 +419,24 @@ export function createAcpConnection(
 		) => {
 			listeners.set(sessionId, fn);
 			cancelledSessions.delete(sessionId);
-			if (requestPermission !== undefined) {
-				permissionHandlers.set(sessionId, requestPermission);
+			const registration: PermissionRegistration | undefined =
+				requestPermission === undefined
+					? undefined
+					: { handler: requestPermission, inFlight: new Set() };
+			if (registration === undefined) {
+				permissionRegistrations.delete(sessionId);
+				askSessions.delete(sessionId);
+			} else {
+				permissionRegistrations.set(sessionId, registration);
+				askSessions.add(sessionId);
 			}
 			return () => {
-				listeners.delete(sessionId);
-				permissionHandlers.delete(sessionId);
-				cancelInFlightPermissions(sessionId);
+				if (listeners.get(sessionId) === fn) listeners.delete(sessionId);
+				if (registration === undefined) return;
+				if (permissionRegistrations.get(sessionId) === registration) {
+					permissionRegistrations.delete(sessionId);
+				}
+				cancelInFlightPermissions(registration);
 			};
 		};
 
@@ -426,9 +451,11 @@ export function createAcpConnection(
 					const rootSessionId = subagents.rootOf(params.sessionId);
 					if (cancelledSessions.has(rootSessionId))
 						return { outcome: { outcome: 'cancelled' } };
-					const handler = permissionHandlers.get(rootSessionId);
-					if (handler !== undefined)
-						return delegatePermission(rootSessionId, handler, params);
+					const registration = permissionRegistrations.get(rootSessionId);
+					if (registration !== undefined)
+						return delegatePermission(registration, params);
+					if (askSessions.has(rootSessionId))
+						return { outcome: { outcome: 'cancelled' } };
 					const allowAlways = params.options.find(
 						(opt) => opt.kind === 'allow_always',
 					);
@@ -514,7 +541,12 @@ export function createAcpConnection(
 			},
 			cancelPermissions: (sessionId: string) => {
 				cancelledSessions.add(sessionId);
-				cancelInFlightPermissions(sessionId);
+				const registration = permissionRegistrations.get(sessionId);
+				if (registration !== undefined) cancelInFlightPermissions(registration);
+			},
+			hasInFlightPermissions: (sessionId: string) => {
+				const registration = permissionRegistrations.get(sessionId);
+				return registration !== undefined && registration.inFlight.size > 0;
 			},
 		};
 	});

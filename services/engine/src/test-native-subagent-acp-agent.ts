@@ -56,7 +56,10 @@ new AgentSideConnection(
 						options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
 					});
 					await chunk('root', JSON.stringify(response.outcome));
-					return { stopReason: 'end_turn' };
+					return {
+						stopReason: 'end_turn',
+						_meta: { permissionOutcome: response.outcome },
+					};
 				}
 				await chunk('root', JSON.stringify(state.clientCapabilities));
 				if (!supportsSubagents(state.clientCapabilities)) {

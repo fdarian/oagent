@@ -210,7 +210,8 @@ const router = procedure.router({
 				const job = jobs.getRootJobMetadata(options.input.jobId);
 				if (job === undefined) return undefined;
 				return {
-					pendingPermissions: permissionRequests.pending(job.id),
+					pendingPermissions:
+						job.status === 'running' ? permissionRequests.pending(job.id) : [],
 					id: job.id,
 					title: job.title,
 					status: job.status,

@@ -24,7 +24,7 @@ A fork (`forkId`) doesn't inherit either option from its source session; set the
 In `ask` mode the agent pauses on each permission request until you answer. The request shows up in three places:
 
 - `jobs.events` emits a `permission_request` event with a `requestId`, the `toolCall` the agent wants to run, and the `options` it offers (ACP `PermissionOption`s, each with an `optionId` and a `kind` such as `allow_once` or `reject_once`).
-- `jobs.get` and `sessions.get` list unanswered requests in `pendingPermissions` (`requestId`, `toolCall`, `options`, `createdAt`). `sessions.get` reports those of the session's running job. Use them to pick up requests raised before you started listening.
+- `jobs.get` and `sessions.get` list unanswered requests in `pendingPermissions` (`requestId`, `toolCall`, `options`, `createdAt`). Both report requests only while the job is running; `sessions.get` reads the session's running job. Use them to pick up requests raised before you started listening.
 - Once answered, a `permission_resolved` event follows with the `requestId`, an `outcome` of `selected`, `rejected` or `cancelled`, and the `optionId` when an option was chosen.
 
 Answer with `permissions.respond(requestId, outcome)`:
@@ -44,7 +44,7 @@ oagent.permissions.respond(requestId, { type: 'rejected' });
 - the request isn't pending: it never existed, was already answered, or was lost to a restart (code `NOT_FOUND`);
 - `selected` names an `optionId` the request didn't offer (code `BAD_REQUEST`).
 
-A request nobody answers holds its turn open until you cancel the session.
+A request nobody answers holds its turn open until you cancel the session. The engine does not treat that wait as a stall, so it won't tear the turn down for being idle.
 
 ## Waiting
 
@@ -52,7 +52,7 @@ A request nobody answers holds its turn open until you cancel the session.
 
 ## When a request is cancelled instead
 
-When a turn ends for any reason (done, error, cancel, engine shutdown), each of its pending requests resolves as `cancelled` and a `permission_resolved` event is written before the stream closes. The agent receives ACP's `cancelled` outcome.
+When a turn ends for any reason (done, error, cancel, engine shutdown), each of its pending requests resolves as `cancelled` and a `permission_resolved` event is written before the stream closes. The agent receives ACP's `cancelled` outcome. The same applies when the agent side cancels a request itself, and to requests from a subagent that outlives its turn: ask-mode sessions never fall back to auto-approving.
 
 Pending requests don't survive an engine restart. On a graceful shutdown they resolve `cancelled` as above. After a crash, the engine resolves the leftovers `cancelled` at startup, before it resumes the interrupted job. The resumed turn asks again under a new `requestId`, so answering the old id fails with "not pending". Re-read `pendingPermissions` after a reconnect rather than reusing ids.
 
