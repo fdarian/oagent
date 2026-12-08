@@ -28,6 +28,7 @@ import m0023 from '../drizzle/0023_fancy_synch.sql' with { type: 'text' };
 import m0024 from '../drizzle/0024_empty_night_nurse.sql' with { type: 'text' };
 import m0025 from '../drizzle/0025_gray_manta.sql' with { type: 'text' };
 import m0026 from '../drizzle/0026_exotic_harry_osborn.sql' with { type: 'text' };
+import m0027 from '../drizzle/0027_wild_jackpot.sql' with { type: 'text' };
 
 export default {
   journal: journal as { entries: { idx: number; when: number; tag: string; breakpoints: boolean }[] },
@@ -58,6 +59,7 @@ export default {
   '0023_fancy_synch': m0023,
   '0024_empty_night_nurse': m0024,
   '0025_gray_manta': m0025,
-  '0026_exotic_harry_osborn': m0026
+  '0026_exotic_harry_osborn': m0026,
+  '0027_wild_jackpot': m0027
   } as Record<string, string>,
 };
