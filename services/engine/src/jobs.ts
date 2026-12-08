@@ -1068,7 +1068,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					model: input.reservation.model,
 					onSessionModel,
 					reasoningEffort: input.reservation.reasoningEffort,
-					mode: input.reservation.agentTarget,
+					mode: input.reservation.session.mode ?? input.reservation.agentTarget,
 					sessionId: harnessSessionId,
 					cwd: input.reservation.cwd,
 					onSessionId,

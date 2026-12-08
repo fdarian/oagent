@@ -30,6 +30,10 @@ export const sessions = sqliteTable(
 		}>(),
 		model: text(),
 		reasoning_effort: text(),
+		permission_mode: text({ enum: ['auto-approve', 'ask'] })
+			.notNull()
+			.default('auto-approve'),
+		mode: text(),
 		harness_session_id: text(),
 		cwd: text().notNull(),
 		origin_cwd: text().notNull(),

@@ -351,6 +351,10 @@ const router = procedure.router({
 						model: Schema.optional(Schema.String),
 						agent_type: Schema.optional(Schema.String),
 						forkId: Schema.optional(Schema.String),
+						permission: Schema.optional(
+							Schema.Literals(['auto-approve', 'ask']),
+						),
+						mode: Schema.optional(Schema.String),
 						acp: Schema.optional(
 							Schema.Struct({
 								binary: Schema.String,
@@ -377,6 +381,8 @@ const router = procedure.router({
 					agent: options.input.agent,
 					agentType: options.input.agent_type,
 					forkId: options.input.forkId,
+					permission: options.input.permission,
+					mode: options.input.mode,
 					worktree: options.input.worktree,
 				});
 			}),
