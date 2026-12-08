@@ -349,6 +349,9 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		const liveEmitters = new Map<string, EventEmitter>();
 		const liveFibers = new Map<string, Fiber.Fiber<JobOk, unknown>>();
 		const closingJobs = new Set<string>();
+		// Jobs whose `liveEmitters` entry was created by `subscribe` for a running
+		// job with no local fiber; `runReserved` adopts it on resume.
+		const watchedJobs = new Set<string>();
 		const shutdownJobs = new Set<string>();
 		const lifecycle = { shuttingDown: false };
 		const jobsEmitter = new EventEmitter();
@@ -852,6 +855,15 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				};
 			});
 
+		// Ends streams watching a job that no local fiber owns once its row is no
+		// longer running; fiber-owned emitters settle through `closeResources`.
+		const settleWatchers = (jobId: string): void => {
+			if (!watchedJobs.delete(jobId)) return;
+			const emitter = liveEmitters.get(jobId);
+			liveEmitters.delete(jobId);
+			emitter?.emit(TERMINAL_EVENT);
+		};
+
 		const failReserved = (
 			reservation: JobReservation,
 			error: unknown,
@@ -874,6 +886,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 						.returning({ id: schema.jobs.id })
 						.get();
 					if (failed !== undefined) {
+						settleWatchers(reservation.jobId);
 						jobsEmitter.emit('change', {
 							type: 'status',
 							jobId: reservation.jobId,
@@ -965,9 +978,11 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 						),
 					);
 
-				const emitter = new EventEmitter();
+				const emitter =
+					liveEmitters.get(input.reservation.jobId) ?? new EventEmitter();
 				emitter.setMaxListeners(0);
 				liveEmitters.set(input.reservation.jobId, emitter);
+				watchedJobs.delete(input.reservation.jobId);
 
 				const onEvent = (event: SessionUpdate): void => {
 					publishEvent(
@@ -1285,6 +1300,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				const fiber = liveFibers.get(input.jobId);
 				if (fiber !== undefined) {
 					yield* Fiber.interrupt(fiber);
+				} else {
+					settleWatchers(input.jobId);
 				}
 			});
 
@@ -1554,11 +1571,25 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					| { type: 'shutdown' },
 			) => void,
 		): (() => void) => {
-			const emitter = liveEmitters.get(jobId);
+			let emitter = liveEmitters.get(jobId);
 			if (emitter === undefined) {
-				if (lifecycle.shuttingDown) listener({ type: 'shutdown' });
-				return () => {};
+				if (lifecycle.shuttingDown) {
+					listener({ type: 'shutdown' });
+					return () => {};
+				}
+				const row = db
+					.select({ status: schema.jobs.status })
+					.from(schema.jobs)
+					.where(eq(schema.jobs.uuid, jobId))
+					.limit(1)
+					.get();
+				if (row?.status !== 'running') return () => {};
+				emitter = new EventEmitter();
+				emitter.setMaxListeners(0);
+				liveEmitters.set(jobId, emitter);
+				watchedJobs.add(jobId);
 			}
+			const subscribed = emitter;
 
 			const onEvent = (payload: { event: SessionUpdate; sequence: number }) =>
 				listener({
@@ -1569,15 +1600,23 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			const onTerminal = () => listener({ type: 'terminal' });
 			const onShutdown = () => listener({ type: 'shutdown' });
 
-			emitter.on('event', onEvent);
-			emitter.once(TERMINAL_EVENT, onTerminal);
-			emitter.once(SHUTDOWN_EVENT, onShutdown);
+			subscribed.on('event', onEvent);
+			subscribed.once(TERMINAL_EVENT, onTerminal);
+			subscribed.once(SHUTDOWN_EVENT, onShutdown);
 			if (lifecycle.shuttingDown) onShutdown();
 
 			return () => {
-				emitter.off('event', onEvent);
-				emitter.off(TERMINAL_EVENT, onTerminal);
-				emitter.off(SHUTDOWN_EVENT, onShutdown);
+				subscribed.off('event', onEvent);
+				subscribed.off(TERMINAL_EVENT, onTerminal);
+				subscribed.off(SHUTDOWN_EVENT, onShutdown);
+				if (
+					watchedJobs.has(jobId) &&
+					liveEmitters.get(jobId) === subscribed &&
+					subscribed.listenerCount('event') === 0
+				) {
+					watchedJobs.delete(jobId);
+					liveEmitters.delete(jobId);
+				}
 			};
 		};
 
@@ -1659,6 +1698,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				for (const entry of running) shutdownJobs.add(entry[0]);
 				for (const entry of running)
 					liveEmitters.get(entry[0])?.emit(SHUTDOWN_EVENT);
+				for (const jobId of watchedJobs)
+					liveEmitters.get(jobId)?.emit(SHUTDOWN_EVENT);
 				yield* Effect.forEach(running, (entry) => Fiber.interrupt(entry[1]), {
 					concurrency: 'unbounded',
 					discard: true,
@@ -1703,6 +1744,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 						})
 						.where(eq(schema.jobs.id, row.job.id))
 						.run();
+					settleWatchers(row.job.uuid);
 					return;
 				}
 				if (row.job.model === null) return;
@@ -1775,6 +1817,18 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 
 		yield* recoverStranded((cause) => Effect.failCause(cause));
 
+		const settleFinishedWatchers = Effect.sync(() => {
+			for (const jobId of Array.from(watchedJobs)) {
+				const row = db
+					.select({ status: schema.jobs.status })
+					.from(schema.jobs)
+					.where(eq(schema.jobs.uuid, jobId))
+					.limit(1)
+					.get();
+				if (row?.status !== 'running') settleWatchers(jobId);
+			}
+		});
+
 		const heartbeat = Effect.sync(() => {
 			const ids = Array.from(liveFibers.keys());
 			if (ids.length === 0) return;
@@ -1808,7 +1862,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				timings.reconcileInterval,
 				recoverStranded((cause) =>
 					Effect.logError('recovering a stranded job failed', cause),
-				),
+				).pipe(Effect.andThen(settleFinishedWatchers)),
 			),
 		);
 
