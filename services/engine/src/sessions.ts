@@ -935,6 +935,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 					title: string;
 					jobId: string;
 					status: JobRow['status'];
+					origin: JobRow['origin'];
 					prompt: string;
 					cwd: string;
 					originCwd: string;
@@ -955,6 +956,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 						title: session.title,
 						jobId: job.uuid,
 						status: job.status,
+						origin: job.origin,
 						prompt: job.prompt,
 						cwd: session.cwd,
 						originCwd: session.origin_cwd,

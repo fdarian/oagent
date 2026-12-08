@@ -142,7 +142,29 @@ type EventPage = {
 	nextCursor: number | null;
 };
 
-type JobsChange = {
+type JobOrigin = (typeof schema.jobs.$inferSelect)['origin'];
+
+/** A job the engine did not prompt (a turn a person drove outside oagent), fed by whoever observes it. */
+export type ExternalJobHandle = {
+	readonly jobId: string;
+	/** False once the job finished, failed, was cancelled or the engine shut down; every call then does nothing. */
+	readonly isOpen: () => boolean;
+	readonly publish: (update: SessionUpdate) => void;
+	readonly appendPrompt: (text: string) => void;
+	readonly finish: (result: {
+		text: string;
+		stopReason: string | undefined;
+	}) => void;
+	readonly fail: (message: string) => void;
+};
+
+type ExternalJob = {
+	readonly internalId: number;
+	readonly jobId: string;
+	readonly sessionInternalId: number;
+};
+
+export type JobsChange = {
 	type: 'created' | 'status' | 'updated';
 	jobId: string;
 	status?: string;
@@ -190,6 +212,36 @@ function isRunningSessionTurnConflict(cause: unknown): boolean {
 		(cause.message.includes('jobs.session_id') ||
 			cause.message.includes('jobs_session_running_uq'))
 	);
+}
+
+function toJobInsertError(
+	cause: unknown,
+	session: { uuid: string },
+	sideChatId: number | undefined,
+): JobStartError {
+	if (
+		sideChatId !== undefined &&
+		(isRunningSideChatTurnConflict(cause) ||
+			isRunningSessionTurnConflict(cause))
+	) {
+		return new JobStartError({
+			code: 'SIDE_CHAT_TURN_IN_PROGRESS',
+			message: 'This side chat already has a turn in progress.',
+			cause,
+		});
+	}
+	if (isRunningSessionTurnConflict(cause)) {
+		return new JobStartError({
+			code: 'SESSION_TURN_IN_PROGRESS',
+			message: `Session ${session.uuid} already has a turn in progress.`,
+			cause,
+		});
+	}
+	return new JobStartError({
+		code: 'PERSISTENCE_FAILED',
+		message: 'Could not persist the job.',
+		cause,
+	});
 }
 
 export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
@@ -360,6 +412,9 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		// and the heartbeat keeps them fresh meanwhile.
 		const reservedJobs = new Set<string>();
 		const shutdownJobs = new Set<string>();
+		// Open jobs of `openExternal`: they have no fiber, so these entries are what
+		// makes them owned (heartbeat, no recovery) until they close.
+		const externalJobs = new Map<string, ExternalJob>();
 		const lifecycle = { shuttingDown: false };
 		const jobsEmitter = new EventEmitter();
 		jobsEmitter.setMaxListeners(0);
@@ -846,31 +901,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 								.returning({ id: schema.jobs.id })
 								.get(),
 						),
-					catch: (cause) => {
-						if (
-							input.sideChatId !== undefined &&
-							(isRunningSideChatTurnConflict(cause) ||
-								isRunningSessionTurnConflict(cause))
-						) {
-							return new JobStartError({
-								code: 'SIDE_CHAT_TURN_IN_PROGRESS',
-								message: 'This side chat already has a turn in progress.',
-								cause,
-							});
-						}
-						if (isRunningSessionTurnConflict(cause)) {
-							return new JobStartError({
-								code: 'SESSION_TURN_IN_PROGRESS',
-								message: `Session ${input.session.uuid} already has a turn in progress.`,
-								cause,
-							});
-						}
-						return new JobStartError({
-							code: 'PERSISTENCE_FAILED',
-							message: 'Could not persist the job.',
-							cause,
-						});
-					},
+					catch: (cause) =>
+						toJobInsertError(cause, input.session, input.sideChatId),
 				});
 				if (jobRow === undefined) {
 					return yield* new JobStartError({
@@ -907,37 +939,42 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			emitter.emit(TERMINAL_EVENT);
 		};
 
+		const markJobFailed = (
+			job: { internalId: number; jobId: string },
+			message: string,
+		): void => {
+			reservedJobs.delete(job.jobId);
+			const failed = db
+				.update(schema.jobs)
+				.set({
+					status: 'error',
+					error_message: message,
+					terminated_at: new Date(),
+				})
+				.where(
+					and(
+						eq(schema.jobs.id, job.internalId),
+						eq(schema.jobs.status, 'running'),
+					),
+				)
+				.returning({ id: schema.jobs.id })
+				.get();
+			if (failed !== undefined) {
+				settleWatchers(job.jobId);
+				jobsEmitter.emit('change', {
+					type: 'status',
+					jobId: job.jobId,
+					status: 'error',
+				});
+			}
+		};
+
 		const failReserved = (
 			reservation: JobReservation,
 			error: unknown,
 		): Effect.Effect<void, JobStartError, never> =>
 			Effect.try({
-				try: () => {
-					reservedJobs.delete(reservation.jobId);
-					const failed = db
-						.update(schema.jobs)
-						.set({
-							status: 'error',
-							error_message: formatJobError(error),
-							terminated_at: new Date(),
-						})
-						.where(
-							and(
-								eq(schema.jobs.id, reservation.internalId),
-								eq(schema.jobs.status, 'running'),
-							),
-						)
-						.returning({ id: schema.jobs.id })
-						.get();
-					if (failed !== undefined) {
-						settleWatchers(reservation.jobId);
-						jobsEmitter.emit('change', {
-							type: 'status',
-							jobId: reservation.jobId,
-							status: 'error',
-						});
-					}
-				},
+				try: () => markJobFailed(reservation, formatJobError(error)),
 				catch: (cause) =>
 					new JobStartError({
 						code: 'PERSISTENCE_FAILED',
@@ -945,6 +982,61 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 						cause,
 					}),
 			});
+
+		/** Records a successful turn; false when the job was no longer running. */
+		const markJobDone = (
+			job: { internalId: number; jobId: string; sessionInternalId: number },
+			result: {
+				harnessSessionId: string | undefined;
+				messageId: string | undefined;
+				text: string;
+				stopReason: string | undefined;
+			},
+		): boolean => {
+			const completed = db.transaction((tx) => {
+				if (result.harnessSessionId !== undefined) {
+					tx.update(schema.sessions)
+						.set({ harness_session_id: result.harnessSessionId })
+						.where(eq(schema.sessions.id, job.sessionInternalId))
+						.run();
+				}
+				return tx
+					.update(schema.jobs)
+					.set({
+						status: 'done',
+						harness_last_message_id: result.messageId ?? null,
+						text: result.text,
+						stop_reason: result.stopReason ?? null,
+						terminated_at: new Date(),
+					})
+					.where(
+						and(
+							eq(schema.jobs.id, job.internalId),
+							eq(schema.jobs.status, 'running'),
+						),
+					)
+					.returning({ id: schema.jobs.id })
+					.get();
+			});
+			if (completed === undefined) return false;
+			jobsEmitter.emit('change', {
+				type: 'status',
+				jobId: job.jobId,
+				status: 'done',
+			});
+			return true;
+		};
+
+		const writeHarnessMetadata = (
+			job: { sessionInternalId: number; jobId: string },
+			metadata: unknown,
+		): void => {
+			db.update(schema.sessions)
+				.set({ harness_metadata: metadata })
+				.where(eq(schema.sessions.id, job.sessionInternalId))
+				.run();
+			jobsEmitter.emit('change', { type: 'updated', jobId: job.jobId });
+		};
 
 		const runReserved = (input: {
 			reservation: JobReservation;
@@ -1092,16 +1184,14 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					});
 				};
 
-				const onHarnessMetadata = (metadata: unknown): void => {
-					db.update(schema.sessions)
-						.set({ harness_metadata: metadata })
-						.where(eq(schema.sessions.id, input.reservation.session.id))
-						.run();
-					jobsEmitter.emit('change', {
-						type: 'updated',
-						jobId: input.reservation.jobId,
-					});
-				};
+				const onHarnessMetadata = (metadata: unknown): void =>
+					writeHarnessMetadata(
+						{
+							sessionInternalId: input.reservation.session.id,
+							jobId: input.reservation.jobId,
+						},
+						metadata,
+					);
 
 				// Recovery refuses to resume a job without a model, so an inline
 				// session that took the adapter's default records it here.
@@ -1160,40 +1250,20 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 								closingJobs.add(input.reservation.jobId);
 								const messageId = yield* captureLastMessageId;
 								yield* Effect.try({
-									try: () => {
-										const completed = db.transaction((tx) => {
-											tx.update(schema.sessions)
-												.set({ harness_session_id: result.sessionId })
-												.where(
-													eq(schema.sessions.id, input.reservation.session.id),
-												)
-												.run();
-											return tx
-												.update(schema.jobs)
-												.set({
-													status: 'done',
-													harness_last_message_id: messageId ?? null,
-													text: result.text,
-													stop_reason: result.stopReason ?? null,
-													terminated_at: new Date(),
-												})
-												.where(
-													and(
-														eq(schema.jobs.id, input.reservation.internalId),
-														eq(schema.jobs.status, 'running'),
-													),
-												)
-												.returning({ id: schema.jobs.id })
-												.get();
-										});
-										if (completed !== undefined) {
-											jobsEmitter.emit('change', {
-												type: 'status',
+									try: () =>
+										markJobDone(
+											{
+												internalId: input.reservation.internalId,
 												jobId: input.reservation.jobId,
-												status: 'done',
-											});
-										}
-									},
+												sessionInternalId: input.reservation.session.id,
+											},
+											{
+												harnessSessionId: result.sessionId,
+												messageId,
+												text: result.text,
+												stopReason: result.stopReason,
+											},
+										),
 									catch: (cause) =>
 										new JobStartError({
 											code: 'PERSISTENCE_FAILED',
@@ -1363,6 +1433,107 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				);
 			});
 
+		const openExternal = (input: {
+			session: typeof schema.sessions.$inferSelect;
+			prompt: string;
+			origin: JobOrigin;
+		}): Effect.Effect<ExternalJobHandle, JobStartError, never> =>
+			Effect.gen(function* () {
+				if (lifecycle.shuttingDown) {
+					return yield* new JobStartError({
+						code: 'SHUTTING_DOWN',
+						message: 'Engine is shutting down; no new jobs are accepted.',
+						cause: new Error('Engine shutting down'),
+					});
+				}
+				// The next oagent turn inherits its model and agent from the session's
+				// latest job, so an external job carries them forward.
+				const previous = db
+					.select()
+					.from(schema.jobs)
+					.where(
+						and(
+							eq(schema.jobs.session_id, input.session.id),
+							isNull(schema.jobs.side_chat_id),
+						),
+					)
+					.orderBy(desc(schema.jobs.created_at), desc(schema.jobs.id))
+					.limit(1)
+					.get();
+				const uuid = randomUUIDv7();
+				const row = yield* Effect.try({
+					try: () =>
+						db
+							.insert(schema.jobs)
+							.values({
+								uuid,
+								status: 'running',
+								origin: input.origin,
+								runner_pid: process.pid,
+								heartbeat_at: new Date(),
+								prompt: input.prompt,
+								model: previous?.model,
+								reasoning_effort: previous?.reasoning_effort,
+								agent_type: previous?.agent_type,
+								agent_target: previous?.agent_target,
+								session_id: input.session.id,
+							})
+							.returning({ id: schema.jobs.id })
+							.get(),
+					catch: (cause) => toJobInsertError(cause, input.session, undefined),
+				});
+				if (row === undefined) {
+					return yield* new JobStartError({
+						code: 'PERSISTENCE_FAILED',
+						message: 'Could not persist the job.',
+						cause: new Error('Job insert returned no row'),
+					});
+				}
+				const job: ExternalJob = {
+					internalId: row.id,
+					jobId: uuid,
+					sessionInternalId: input.session.id,
+				};
+				externalJobs.set(uuid, job);
+				const emitter = liveEmitters.get(uuid) ?? new EventEmitter();
+				emitter.setMaxListeners(0);
+				liveEmitters.set(uuid, emitter);
+				watchedJobs.delete(uuid);
+				jobsEmitter.emit('change', { type: 'created', jobId: uuid });
+
+				const isOpen = () => externalJobs.get(uuid) === job;
+				return {
+					jobId: uuid,
+					isOpen,
+					publish: (update) => {
+						if (isOpen()) publishEvent(job.internalId, uuid, update);
+					},
+					appendPrompt: (text) => {
+						if (!isOpen()) return;
+						db.update(schema.jobs)
+							.set({ prompt: sql`${schema.jobs.prompt} || ${text}` })
+							.where(eq(schema.jobs.id, job.internalId))
+							.run();
+					},
+					finish: (result) => {
+						if (!isOpen()) return;
+						markJobDone(job, {
+							harnessSessionId: undefined,
+							messageId: undefined,
+							text: result.text,
+							stopReason: result.stopReason,
+						});
+						externalJobs.delete(uuid);
+						settleWatchers(uuid);
+					},
+					fail: (message) => {
+						if (!isOpen()) return;
+						markJobFailed(job, message);
+						externalJobs.delete(uuid);
+					},
+				};
+			});
+
 		const cancel = (input: {
 			jobId: string;
 		}): Effect.Effect<void, JobNotFound, never> =>
@@ -1381,6 +1552,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				if (job.status !== 'running') {
 					return;
 				}
+				// The remote turn cannot be stopped; later updates from it are dropped.
+				externalJobs.delete(input.jobId);
 				db.update(schema.jobs)
 					.set({ status: 'cancelled', terminated_at: new Date() })
 					.where(eq(schema.jobs.id, job.id))
@@ -1425,6 +1598,12 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					return yield* new JobSteerError({
 						code: 'NOT_RUNNING',
 						message: `Job ${jobId} cannot be steered because it is ${job.status}; only running jobs can be steered.`,
+					});
+				}
+				if (job.origin === 'remote') {
+					return yield* new JobSteerError({
+						code: 'NOT_RUNNING',
+						message: `Job ${jobId} is a turn driven outside oagent and cannot be steered; wait for it to finish.`,
 					});
 				}
 				if (closingJobs.has(jobId)) {
@@ -1553,6 +1732,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			id: string;
 			title: string;
 			status: 'running' | 'done' | 'error' | 'cancelled';
+			origin: JobOrigin;
 			createdAt: number;
 			terminatedAt?: number;
 			prompt: string;
@@ -1573,6 +1753,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			id: row.job.uuid,
 			title: row.session.title,
 			status: row.job.status,
+			origin: row.job.origin,
 			createdAt: row.job.created_at.getTime(),
 			terminatedAt: row.job.terminated_at?.getTime(),
 			prompt: row.job.prompt,
@@ -1789,7 +1970,11 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			Effect.gen(function* () {
 				lifecycle.shuttingDown = true;
 				const running = Array.from(liveFibers.entries());
+				const external = Array.from(externalJobs.values());
 				for (const entry of running) shutdownJobs.add(entry[0]);
+				for (const job of external) shutdownJobs.add(job.jobId);
+				for (const job of external)
+					liveEmitters.get(job.jobId)?.emit(SHUTDOWN_EVENT);
 				for (const entry of running)
 					liveEmitters.get(entry[0])?.emit(SHUTDOWN_EVENT);
 				for (const jobId of watchedJobs)
@@ -1798,6 +1983,21 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					concurrency: 'unbounded',
 					discard: true,
 				});
+				// No fiber winds these down: leave the rows running and interrupted, which
+				// startup recovery then ends.
+				for (const job of external) {
+					externalJobs.delete(job.jobId);
+					liveEmitters.delete(job.jobId);
+					db.update(schema.jobs)
+						.set({ interrupted_at: new Date() })
+						.where(
+							and(
+								eq(schema.jobs.id, job.internalId),
+								eq(schema.jobs.status, 'running'),
+							),
+						)
+						.run();
+				}
 			}),
 		);
 		yield* Effect.addFinalizer(() => shutdown);
@@ -1805,7 +2005,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		const isOwnedLocally = (jobId: string): boolean =>
 			liveFibers.has(jobId) ||
 			closingJobs.has(jobId) ||
-			reservedJobs.has(jobId);
+			reservedJobs.has(jobId) ||
+			externalJobs.has(jobId);
 
 		/** Row is still running under the runner and heartbeat the snapshot saw. */
 		const unchangedSince = (job: typeof schema.jobs.$inferSelect) =>
@@ -1851,6 +2052,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				}
 				const decision = recoveryDecision({
 					runnerAlive: alive,
+					origin: row.job.origin,
 					resumeCount: row.job.resume_count,
 					backend: row.session.backend,
 					interruptedAt: row.job.interrupted_at,
@@ -1966,7 +2168,13 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		});
 
 		const heartbeat = Effect.sync(() => {
-			const ids = Array.from(new Set([...liveFibers.keys(), ...reservedJobs]));
+			const ids = Array.from(
+				new Set([
+					...liveFibers.keys(),
+					...reservedJobs,
+					...externalJobs.keys(),
+				]),
+			);
 			if (ids.length === 0) return;
 			db.update(schema.jobs)
 				.set({ heartbeat_at: new Date() })
@@ -2018,6 +2226,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			validateStart,
 			runReserved,
 			failReserved,
+			openExternal,
+			writeHarnessMetadata,
 			cancel,
 			steer,
 			wait,

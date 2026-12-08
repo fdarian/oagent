@@ -51,6 +51,7 @@ describe('list tool', () => {
 									title: 'Feature',
 									jobId: 'job-1',
 									status: 'running',
+									origin: 'oagent' as const,
 									prompt: 'build it',
 									cwd: '/worktrees/feature',
 									originCwd: '/repo',

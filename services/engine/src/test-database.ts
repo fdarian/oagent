@@ -63,6 +63,7 @@ CREATE TABLE jobs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	uuid TEXT NOT NULL UNIQUE,
 	status TEXT NOT NULL,
+	origin TEXT NOT NULL DEFAULT 'oagent',
 	prompt TEXT NOT NULL,
 	model TEXT,
 	reasoning_effort TEXT,

@@ -65,6 +65,20 @@ test('IdleExit service reflects the tracker and is inert without one', async () 
 	expect(await Effect.runPromise(inert.isActive)).toBe(false);
 });
 
+test('IdleExit hold blocks idle exit until its scope closes', async () => {
+	const tracker = createIdleTracker();
+	await Effect.runPromise(
+		Effect.scoped(
+			Effect.gen(function* () {
+				yield* IdleExit.fromTracker(tracker).hold;
+				expect(tracker.shouldExit(0, false)).toBe(false);
+			}),
+		),
+	);
+	expect(tracker.shouldExit(0, false)).toBe(true);
+	await Effect.runPromise(Effect.scoped(IdleExit.fromTracker(undefined).hold));
+});
+
 test('tracked SPA asset responses keep their content-type', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'idle-spa-'));
 	const asset = join(dir, 'app.js');

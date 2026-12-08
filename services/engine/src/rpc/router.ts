@@ -216,6 +216,7 @@ const router = procedure.router({
 					id: job.id,
 					title: job.title,
 					status: job.status,
+					origin: job.origin,
 					createdAt: job.createdAt,
 					terminatedAt: job.terminatedAt,
 					prompt: job.prompt,

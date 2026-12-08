@@ -8,6 +8,7 @@ import {
 
 const recoverable = {
 	runnerAlive: false,
+	origin: 'oagent' as const,
 	resumeCount: 0,
 	backend: 'opencode',
 	interruptedAt: null,
@@ -31,6 +32,15 @@ test('dead runners resume below the cap', async () => {
 	expect(recoveryDecision({ ...recoverable, resumeCount: 3 })).toEqual({
 		error: 'engine restarted too many times while running',
 	});
+});
+
+test('a Remote Control turn is not resumed', () => {
+	expect(recoveryDecision({ ...recoverable, origin: 'remote' })).toEqual({
+		error: 'engine restarted during a Remote Control turn',
+	});
+	expect(
+		recoveryDecision({ ...recoverable, origin: 'remote', runnerAlive: true }),
+	).toBe('skip');
 });
 
 test('Cursor requires a clean interruption', () => {

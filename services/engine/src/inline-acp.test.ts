@@ -327,6 +327,7 @@ describe('model from the adapter', () => {
 		expect(
 			recoveryDecision({
 				runnerAlive: false,
+				origin: job.origin,
 				resumeCount: 0,
 				backend: 'acp',
 				interruptedAt: new Date(),
