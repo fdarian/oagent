@@ -29,13 +29,20 @@ export function listenForTerminal(
 		const state = {
 			delay: initialDelay,
 			retrySince: undefined as number | undefined,
+			lastEventId: undefined as number | undefined,
 		};
 		const connection = () =>
 			Effect.scoped(
 				Effect.gen(function* () {
 					const response = yield* Effect.tryPromise({
 						try: (signal) =>
-							fetch(new URL(`/jobs/${jobId}/events`, engineUrl), { signal }),
+							fetch(new URL(`/jobs/${jobId}/events`, engineUrl), {
+								signal,
+								headers:
+									state.lastEventId === undefined
+										? undefined
+										: { 'Last-Event-ID': String(state.lastEventId) },
+							}),
 						catch: (cause) => new ChannelTransportError({ cause }),
 					});
 					if (!response.ok || response.body === null) {
@@ -74,12 +81,26 @@ export function listenForTerminal(
 							return yield* Effect.die(new Error('Missing SSE buffer tail'));
 						stream.buffer = tail;
 						for (const frame of frames) {
-							const line = frame
-								.split('\n')
-								.find((line) => line.startsWith('data:'));
+							const lines = frame.split('\n');
+							const line = lines.find((line) => line.startsWith('data:'));
 							if (line === undefined) continue;
 							const payload = line.slice('data:'.length).trim();
 							if (payload === '"__terminal__"') return true;
+							const idLine = lines.find((line) => line.startsWith('id:'));
+							const eventId =
+								idLine === undefined
+									? undefined
+									: Number(idLine.slice('id:'.length).trim());
+							if (eventId !== undefined && !Number.isSafeInteger(eventId))
+								return yield* Effect.die(
+									new Error(`Invalid SSE event id: ${idLine}`),
+								);
+							if (
+								eventId !== undefined &&
+								state.lastEventId !== undefined &&
+								eventId <= state.lastEventId
+							)
+								continue;
 							const event = yield* Schema.decodeUnknownEffect(
 								Schema.fromJsonString(Schema.Unknown),
 							)(payload);
@@ -87,6 +108,7 @@ export function listenForTerminal(
 								try: () => onEvent(event),
 								catch: (cause) => new ChannelEventError({ cause }),
 							});
+							if (eventId !== undefined) state.lastEventId = eventId;
 						}
 					}
 				}),
