@@ -2085,6 +2085,51 @@ describe('Claude Code session options', () => {
 		t.database.sqlite.close();
 	});
 
+	test('rejects the options on a fork of a non-claude session before forking', async () => {
+		const database = createTestDatabase();
+		let forks = 0;
+		const services = await createServices(
+			database,
+			'opencode',
+			finishedTurn,
+			{
+				forkSession: () =>
+					Effect.sync(() => {
+						forks += 1;
+						return { sessionId: 'forked-harness' };
+					}),
+			},
+		);
+		const first = await Effect.runPromise(
+			services.sessions.start({
+				title: 'Source',
+				prompt: 'one',
+				cwd: '/repo',
+				model: 'opencode:model',
+			}),
+		);
+		await Effect.runPromise(services.jobs.wait({ jobId: first.jobId }));
+
+		const error = await Effect.runPromise(
+			services.sessions
+				.start({
+					title: 'Fork',
+					prompt: 'two',
+					forkId: first.jobId,
+					claudeCode: { remoteControl: true },
+				})
+				.pipe(Effect.flip),
+		);
+
+		expect(error).toMatchObject({
+			_tag: 'SessionStartError',
+			code: 'CLAUDE_CODE_OPTIONS_UNSUPPORTED',
+		});
+		expect(forks).toBe(0);
+		expect(database.db.select().from(schema.sessions).all()).toHaveLength(1);
+		database.sqlite.close();
+	});
+
 	test('harnessMetadata is null when no options were given', async () => {
 		const t = await startSession('claude', undefined);
 		const started = await t.started;

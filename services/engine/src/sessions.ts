@@ -439,6 +439,12 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 				};
 			});
 
+		const claudeCodeUnsupported = (backend: string) =>
+			new SessionStartError({
+				code: 'CLAUDE_CODE_OPTIONS_UNSUPPORTED',
+				message: `claudeCode options only apply to the claude backend, but this session uses ${backend}.`,
+			});
+
 		const start = (input: StartInput) =>
 			Effect.gen(function* () {
 				if (input.agent !== undefined && input.agentType !== undefined) {
@@ -466,6 +472,14 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 				const source =
 					input.forkId === undefined ? undefined : findForkSource(input.forkId);
 				const inlineSource = source?.session.backend === INLINE_ACP_HARNESS_ID;
+				// Before the fork: forking creates a harness session that a rejected start would leak.
+				if (
+					input.claudeCode !== undefined &&
+					source !== undefined &&
+					source.session.backend !== 'claude'
+				) {
+					return yield* claudeCodeUnsupported(source.session.backend);
+				}
 				if (
 					input.model !== undefined &&
 					(input.acp !== undefined || inlineSource) &&
@@ -520,10 +534,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 						? undefined
 						: sessionModelInput(fork.backend, fork.model));
 				if (input.claudeCode !== undefined && backend !== 'claude') {
-					return yield* new SessionStartError({
-						code: 'CLAUDE_CODE_OPTIONS_UNSUPPORTED',
-						message: `claudeCode options only apply to the claude backend, but this session uses ${backend}.`,
-					});
+					return yield* claudeCodeUnsupported(backend);
 				}
 				const agentType =
 					input.agent === undefined
