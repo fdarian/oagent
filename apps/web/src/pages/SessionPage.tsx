@@ -13,6 +13,7 @@ import { SideChatDrawer } from '@/components/side-chat-drawer.tsx';
 import { SubagentHeader } from '@/components/subagent-header';
 import type { TimelinePart } from '@/lib/event-adapter';
 import { useHarnessName } from '@/lib/harnesses';
+import { jobPromptPart } from '@/lib/job-prompt-part.ts';
 import { client, orpc } from '@/lib/orpc';
 import {
 	isCurrentSideChatCreation,
@@ -417,21 +418,9 @@ function SessionConversation(props: {
 					? 'error'
 					: 'done'
 				: selectedJob.status;
-	const initialPrompt: TimelinePart & { jobId: string } = {
-		kind: 'user',
-		id: `${jobId}:prompt`,
-		jobId,
-		text: selectedJob.prompt,
-		createdAt: selectedJob.createdAt,
-	};
+	const initialPrompt = jobPromptPart(selectedJob);
 	const historyParts: TimelinePart[] = earlierJobs.flatMap((job) => [
-		{
-			kind: 'user' as const,
-			id: `${job.id}:prompt`,
-			jobId: job.id,
-			text: job.prompt,
-			createdAt: job.createdAt,
-		},
+		jobPromptPart(job),
 		...(history[job.id]?.parts ?? []).map((part) => ({
 			...part,
 			jobId: job.id,

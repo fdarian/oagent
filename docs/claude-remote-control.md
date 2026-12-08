@@ -2,7 +2,7 @@
 
 A Claude session started through oagent runs headless on the machine hosting the engine. With Remote Control on, the same session is also reachable from claude.ai/code and the Claude mobile app, so a person can watch it, steer it or take it over without going back to that machine.
 
-Only `oagent/client` and the CLI can opt a session in; the MCP tools and the web UI can't. The web UI does show messages typed remotely as user turns.
+Only `oagent/client` and the CLI can opt a session in; the MCP tools and the web UI can't. The web UI does show messages typed remotely.
 
 ## Opt in
 
@@ -64,7 +64,13 @@ The same reason is on the event stream, where `remoteControlErrorOf(event.update
 
 ## Messages typed on claude.ai
 
-While a turn is running, a message a person types on claude.ai arrives as a `user_message_chunk`. `isRemoteHumanMessage(event.update)` tells it apart from oagent's own prompts and steers. `oagent session history` prints them as `[remote user]`, and the web UI shows them as user turns.
+While a turn is running, a message a person types on claude.ai arrives as a `user_message_chunk`. `isRemoteHumanMessage(event.update)` tells it apart from oagent's own prompts and steers.
+
+Between turns, the engine keeps listening. After an oagent turn on a Remote Control session ends, the engine holds the Claude adapter process and watches the session until it has been quiet for 60 minutes (a turn from oagent or from claude.ai resets the clock) or the adapter closes. While a watcher is active, an on-demand engine doesn't idle-exit.
+
+A turn typed on claude.ai while nothing runs becomes a job with `origin: 'remote'`. Its `prompt` is the message the person typed, and the rest of the turn is recorded like any other job. Consumers find it through the job-list change events or `sessions.get`; `JobSummary.origin` and `JobInfo.origin` tell the two kinds apart. `oagent session history` prints a remote job's prompt as `[remote user]`, and the web UI shows it as a remote message.
+
+`sessions.send` while a remote turn is running waits for that turn to end instead of steering it; `jobs.steer` on it fails. If the engine restarts during a remote turn, the job is marked as an error, and watching resumes only after the next oagent turn on that session.
 
 ## Limits
 
@@ -72,5 +78,5 @@ While a turn is running, a message a person types on claude.ai arrives as a `use
 - The engine's machine must be logged in to a claude.ai subscription. An API key or access-token-only environment, such as an SSH session without the keychain, doesn't fail the job; it records `remoteControlError` instead.
 - A session that didn't opt in always starts with Remote Control off, whatever the machine's global Claude settings say.
 - `/remote-control off` typed inside the session isn't tracked. The next turn that starts a fresh adapter process turns Remote Control on again.
-- The Remote Control link only works while oagent holds the Claude adapter process. oagent closes it 5 minutes after the last turn of any Claude session, which ends the link. Sending another turn starts a new process and reconnects to the same URL.
-- Messages typed on claude.ai between oagent turns aren't recorded yet. Only those that arrive during a running turn show up in the job.
+- The Remote Control link only works while oagent holds the Claude adapter process: during a turn and for up to 60 minutes of inactivity afterwards. Past that the process closes and the link ends; sending another turn starts a new process and reconnects to the same URL.
+- After an engine restart, messages typed on claude.ai aren't recorded until the next oagent turn on the session.

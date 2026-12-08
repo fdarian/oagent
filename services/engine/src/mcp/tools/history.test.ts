@@ -16,6 +16,7 @@ const turnsView: SessionHistory = {
 			jobId: 'job-1',
 			number: 1,
 			status: 'done',
+			origin: 'oagent',
 			prompt: 'Fix it',
 			text: 'Fixed.',
 			errorMessage: null,

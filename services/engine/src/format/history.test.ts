@@ -10,6 +10,7 @@ function turn(overrides: Partial<HistoryTurn> = {}): HistoryTurn {
 		jobId: 'job-9',
 		number: 9,
 		status: 'done',
+		origin: 'oagent',
 		prompt: 'Fix the bug',
 		text: 'Fixed.',
 		errorMessage: null,
@@ -113,6 +114,15 @@ describe('formatHistory turns view', () => {
 		);
 	});
 
+	test('marks a remote turn prompt as a remote user message', () => {
+		const output = formatHistory(
+			turnsView([turn({ origin: 'remote', prompt: 'from my phone' })]),
+		);
+		expect(output).toContain(
+			'## Turn 9 · job job-9 · done\n> [remote user] from my phone',
+		);
+	});
+
 	test('does not truncate the final text', () => {
 		const text = 'x'.repeat(50_000);
 		expect(formatHistory(turnsView([turn({ text })]))).toContain(text);
@@ -120,6 +130,21 @@ describe('formatHistory turns view', () => {
 });
 
 describe('formatHistory turn view', () => {
+	test('renders a remote turn prompt as a remote user message', () => {
+		const output = formatHistory({
+			view: 'turn',
+			session: { id: 'session-1', title: 'Fix bug', status: 'idle' },
+			forkedFromJobId: null,
+			total: 10,
+			turn: {
+				...turn({ origin: 'remote', prompt: 'from my phone' }),
+				entries: [],
+			},
+		});
+		expect(output).toContain('\n[remote user] from my phone\n');
+		expect(output).not.toContain('[user]');
+	});
+
 	test('renders the timeline of a running turn', () => {
 		const output = formatHistory({
 			view: 'turn',

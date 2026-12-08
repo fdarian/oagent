@@ -79,10 +79,14 @@ export type CancelResult =
 
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
 
+/** `remote` is a turn a person typed on claude.ai; its `prompt` is that message. */
+export type JobOrigin = 'oagent' | 'remote';
+
 export type JobSummary = {
 	id: string;
 	title: string;
 	status: JobStatus;
+	origin: JobOrigin;
 	createdAt: number;
 	terminatedAt?: number;
 	prompt: string;
@@ -129,6 +133,7 @@ export type JobInfo = {
 	id: string;
 	title: string;
 	status: JobStatus;
+	origin: JobOrigin;
 	createdAt: number;
 	terminatedAt: number | undefined;
 	prompt: string;
