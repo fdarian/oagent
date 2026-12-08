@@ -27,6 +27,7 @@ import { decodeSseBody, jobChangeStream, jobEventStream } from './sse.ts';
 import type {
 	JobChange,
 	JobEvent,
+	SessionResult,
 	SessionResultOptions,
 	SessionStartInput,
 	WaitResult,
@@ -53,7 +54,11 @@ const defaultUrl = Config.String('OPENCODE_MCP_PORT').pipe(
 
 function makeOagent(options: OagentOptions = {}) {
 	return Effect.gen(function* () {
-		const url = options.url ?? (yield* defaultUrl);
+		const url =
+			options.url ??
+			(yield* Effect.gen(function* () {
+				return yield* defaultUrl;
+			}).pipe(Effect.orDie));
 		const autoStart =
 			options.autoStart === false ? undefined : (options.autoStart ?? {});
 		const canAutoStart = autoStart !== undefined && isLocalUrl(url);
@@ -175,6 +180,25 @@ function makeOagent(options: OagentOptions = {}) {
 				),
 			);
 
+		const readResult = (sessionId: string) =>
+			call((signal) => rpc.sessions.result({ sessionId }, { signal }));
+
+		// Never sends `wait` to the engine: a single request held for a whole
+		// turn would hit client fetch timeouts, so wait through chunked job polls.
+		const fetchResult = (
+			sessionId: string,
+			wait: boolean,
+		): Effect.Effect<SessionResult, OagentError> =>
+			readResult(sessionId).pipe(
+				Effect.flatMap((result) =>
+					wait && result.status === 'running'
+						? waitForJob(result.jobId).pipe(
+								Effect.andThen(readResult(sessionId)),
+							)
+						: Effect.succeed(result),
+				),
+			);
+
 		return {
 			sessions: {
 				start: (input: SessionStartInput) =>
@@ -188,12 +212,7 @@ function makeOagent(options: OagentOptions = {}) {
 				get: (sessionId: string) =>
 					call((signal) => rpc.sessions.get({ sessionId }, { signal })),
 				result: (sessionId: string, resultOptions?: SessionResultOptions) =>
-					call((signal) =>
-						rpc.sessions.result(
-							{ sessionId, wait: resultOptions?.wait },
-							{ signal },
-						),
-					),
+					fetchResult(sessionId, resultOptions?.wait === true),
 			},
 			jobs: {
 				get: (jobId: string) =>
