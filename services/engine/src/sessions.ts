@@ -124,6 +124,7 @@ export type HistoryTurn = {
 	/** 1-based position among the session's root jobs. */
 	number: number;
 	status: JobRow['status'];
+	origin: JobRow['origin'];
 	prompt: string;
 	text: string | null;
 	errorMessage: string | null;
@@ -825,6 +826,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 							jobId: row.uuid,
 							number: firstPosition + index + 1,
 							status: row.status,
+							origin: row.origin,
 							prompt: row.prompt,
 							text: row.text,
 							errorMessage: row.error_message,
@@ -935,6 +937,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 					title: string;
 					jobId: string;
 					status: JobRow['status'];
+					origin: JobRow['origin'];
 					prompt: string;
 					cwd: string;
 					originCwd: string;
@@ -955,6 +958,7 @@ export class Sessions extends Context.Service<Sessions>()('oagent/Sessions', {
 						title: session.title,
 						jobId: job.uuid,
 						status: job.status,
+						origin: job.origin,
 						prompt: job.prompt,
 						cwd: session.cwd,
 						originCwd: session.origin_cwd,

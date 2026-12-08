@@ -23,6 +23,7 @@ import { PermissionRequests } from './permission-requests.ts';
 import { createEngineHandler } from './rpc/handler.ts';
 import type { EngineServices } from './rpc/router.ts';
 import { SessionCosts } from './session-costs.ts';
+import { SessionWatchers } from './session-watchers.ts';
 import { Sessions } from './sessions.ts';
 import { Settings } from './settings.ts';
 import { SideChats } from './side-chats.ts';
@@ -100,6 +101,7 @@ type ServerOptions = {
 export class Engine extends Context.Service<Engine>()('engine', {
 	make: Effect.gen(function* () {
 		const jobs = yield* Jobs;
+		const sessionWatchers = yield* SessionWatchers;
 		const sessionService = yield* Sessions;
 		const settings = yield* Settings;
 		const agents = yield* Agents;
@@ -148,11 +150,8 @@ export class Engine extends Context.Service<Engine>()('engine', {
 
 					const tracker =
 						options.idleExit === undefined ? undefined : createIdleTracker();
-					const rpcServices = Context.add(
-						services,
-						IdleExit,
-						IdleExit.fromTracker(tracker),
-					);
+					const idleExit = IdleExit.fromTracker(tracker);
+					const rpcServices = Context.add(services, IdleExit, idleExit);
 					const dispatch = async (request: Request) => {
 						const url = new URL(request.url);
 						const rejection = rejectUntrustedRequest(request, url.pathname);
@@ -304,6 +303,9 @@ export class Engine extends Context.Service<Engine>()('engine', {
 							);
 						}),
 					);
+					yield* sessionWatchers.start.pipe(
+						Effect.provideService(IdleExit, idleExit),
+					);
 					if (bindResult.didFallback) {
 						yield* Effect.logWarning(
 							`port ${resolvedPort} in use, falling back to a free port`,
@@ -371,6 +373,7 @@ export class Engine extends Context.Service<Engine>()('engine', {
 }) {
 	static readonly layer = Layer.effect(Engine, Engine.make).pipe(
 		Layer.provide(Jobs.layer),
+		Layer.provide(SessionWatchers.layer),
 		Layer.provide(PermissionRequests.layer),
 		Layer.provide(AliasPresets.layer),
 		Layer.provide(Sessions.layer),

@@ -30,6 +30,7 @@ import m0025 from '../drizzle/0025_gray_manta.sql' with { type: 'text' };
 import m0026 from '../drizzle/0026_exotic_harry_osborn.sql' with { type: 'text' };
 import m0027 from '../drizzle/0027_wild_jackpot.sql' with { type: 'text' };
 import m0028 from '../drizzle/0028_sharp_greymalkin.sql' with { type: 'text' };
+import m0029 from '../drizzle/0029_goofy_kang.sql' with { type: 'text' };
 
 export default {
   journal: journal as { entries: { idx: number; when: number; tag: string; breakpoints: boolean }[] },
@@ -62,6 +63,7 @@ export default {
   '0025_gray_manta': m0025,
   '0026_exotic_harry_osborn': m0026,
   '0027_wild_jackpot': m0027,
-  '0028_sharp_greymalkin': m0028
+  '0028_sharp_greymalkin': m0028,
+  '0029_goofy_kang': m0029
   } as Record<string, string>,
 };

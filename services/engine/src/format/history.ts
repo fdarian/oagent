@@ -65,10 +65,17 @@ function turnOutcome(turn: HistoryTurn): string | undefined {
 	}
 }
 
+/** A remote job's prompt is the message a person typed on claude.ai, not an oagent prompt. */
+function promptLabel(turn: HistoryTurn): string {
+	return turn.origin === 'remote' ? '[remote user]' : '[user]';
+}
+
 function formatTurnSummary(turn: HistoryTurn): string {
 	const lines = [
 		`## Turn ${turn.number} · job ${turn.jobId} · ${turn.status}`,
-		quote(turn.prompt),
+		turn.origin === 'remote'
+			? quote(`${promptLabel(turn)} ${turn.prompt}`)
+			: quote(turn.prompt),
 	];
 	const summary = toolCallSummary(turn.toolCalls);
 	if (summary !== undefined) lines.push(summary);
@@ -135,7 +142,7 @@ export function formatHistory(history: SessionHistory): string {
 			...forked,
 			UNTRUSTED_BANNER,
 			'',
-			`[user] ${turn.prompt}`,
+			`${promptLabel(turn)} ${turn.prompt}`,
 			...turn.entries.map(formatEntry),
 			turnResultLine(turn),
 		].join('\n');

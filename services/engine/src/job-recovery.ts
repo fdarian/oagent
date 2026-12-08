@@ -24,6 +24,7 @@ export const isRunnerAlive = (pid: number): Effect.Effect<boolean, unknown> =>
 
 export function recoveryDecision(input: {
 	runnerAlive: boolean;
+	origin: 'oagent' | 'remote';
 	resumeCount: number;
 	backend: string;
 	interruptedAt: Date | null;
@@ -31,6 +32,10 @@ export function recoveryDecision(input: {
 	model: string | null;
 }): 'skip' | 'resume' | { error: string } {
 	if (input.runnerAlive) return 'skip';
+	// Nothing can re-prompt a turn a person drove from claude.ai.
+	if (input.origin === 'remote') {
+		return { error: 'engine restarted during a Remote Control turn' };
+	}
 	if (input.resumeCount >= 3) {
 		return { error: 'engine restarted too many times while running' };
 	}

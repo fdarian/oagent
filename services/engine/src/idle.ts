@@ -1,4 +1,4 @@
-import { Context, Duration, Effect } from 'effect';
+import { Context, Duration, Effect, type Scope } from 'effect';
 
 export function parseIdleDuration(value: string) {
 	return Effect.try(() => {
@@ -66,6 +66,8 @@ export class IdleExit extends Context.Service<
 	{
 		readonly isActive: Effect.Effect<boolean>;
 		readonly disable: Effect.Effect<void>;
+		/** Keeps the engine from exiting idle until the scope closes. */
+		readonly hold: Effect.Effect<void, never, Scope.Scope>;
 	}
 >()('oagent/IdleExit') {
 	/** Servers started without `--idle-exit` have no tracker: inactive, nothing to disable. */
@@ -73,6 +75,10 @@ export class IdleExit extends Context.Service<
 		return IdleExit.of({
 			isActive: Effect.sync(() => tracker?.isActive() ?? false),
 			disable: Effect.sync(() => tracker?.disable()),
+			hold: Effect.acquireRelease(
+				Effect.sync(() => tracker?.enter('watch')),
+				(release) => Effect.sync(() => release?.()),
+			).pipe(Effect.asVoid),
 		});
 	}
 }

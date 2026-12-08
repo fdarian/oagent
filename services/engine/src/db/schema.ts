@@ -78,6 +78,10 @@ export const jobs = sqliteTable(
 		id: integer({ mode: 'number' }).primaryKey({ autoIncrement: true }),
 		uuid: text().notNull(),
 		status: text({ enum: ['running', 'done', 'error', 'cancelled'] }).notNull(),
+		/** `remote` jobs record turns a person drove outside oagent (Claude Remote Control); the engine did not prompt them. */
+		origin: text({ enum: ['oagent', 'remote'] })
+			.notNull()
+			.default('oagent'),
 		prompt: text().notNull(),
 		model: text(),
 		reasoning_effort: text(),
