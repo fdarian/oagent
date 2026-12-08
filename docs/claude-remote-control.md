@@ -52,6 +52,16 @@ yield* oagent.jobs.events(session.jobId).pipe(
 
 The announcement stays in the event stream but is removed from the job's result text.
 
+## When Remote Control doesn't start
+
+The adapter can fail to start Remote Control, for example when the engine's machine isn't logged in to a claude.ai subscription. The job still succeeds: the turn runs as a normal headless one, and the reason is recorded on the session:
+
+```ts
+metadata.remoteControlError; // "Remote Control requires a claude.ai subscription. Run 'claude auth login'..." or undefined
+```
+
+The same reason is on the event stream, where `remoteControlErrorOf(event.update)` reads it, and, like the announcement, it is removed from the job's result text. A later turn that announces a URL clears `remoteControlError`. A failed start keeps any `remoteControlUrl` announced earlier.
+
 ## Messages typed on claude.ai
 
 While a turn is running, a message a person types on claude.ai arrives as a `user_message_chunk`. `isRemoteHumanMessage(event.update)` tells it apart from oagent's own prompts and steers. `oagent session history` prints them as `[remote user]`, and the web UI shows them as user turns.
@@ -59,6 +69,8 @@ While a turn is running, a message a person types on claude.ai arrives as a `use
 ## Limits
 
 - Claude backend only.
-- The engine's machine must be logged in to a claude.ai subscription. An API key or access-token-only environment, such as an SSH session without the keychain, fails with "requires a claude.ai subscription".
+- The engine's machine must be logged in to a claude.ai subscription. An API key or access-token-only environment, such as an SSH session without the keychain, doesn't fail the job; it records `remoteControlError` instead.
+- A session that didn't opt in always starts with Remote Control off, whatever the machine's global Claude settings say.
+- `/remote-control off` typed inside the session isn't tracked. The next turn that starts a fresh adapter process turns Remote Control on again.
 - The Remote Control link only works while oagent holds the Claude adapter process. oagent closes it 5 minutes after the last turn of any Claude session, which ends the link. Sending another turn starts a new process and reconnects to the same URL.
 - Messages typed on claude.ai between oagent turns aren't recorded yet. Only those that arrive during a running turn show up in the job.
