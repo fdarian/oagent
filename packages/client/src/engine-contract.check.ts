@@ -1,8 +1,17 @@
-import type { EngineRouter } from '@oagent/engine';
+import type {
+	JobUpdate as EngineJobUpdate,
+	PermissionRequestUpdate as EnginePermissionRequestUpdate,
+	PermissionResolvedUpdate as EnginePermissionResolvedUpdate,
+	EngineRouter,
+} from '@oagent/engine';
 import type { InferRouterInputs, InferRouterOutputs } from '@orpc/server';
 import type {
 	CancelResult,
 	JobInfo,
+	JobUpdate,
+	PermissionOutcome,
+	PermissionRequestUpdate,
+	PermissionResolvedUpdate,
 	SendResult,
 	SessionInfo,
 	SessionResult,
@@ -31,6 +40,16 @@ export type EngineContract = [
 	// `jobs.wait` also returns an inline `{ status: 'error' }` member that
 	// WaitResult already covers.
 	Assert<Equal<WaitResult, Outputs['jobs']['wait']>>,
+	Assert<Equal<{ ok: true }, Outputs['permissions']['respond']>>,
+	Assert<Equal<JobUpdate, EngineJobUpdate>>,
+	Assert<Equal<PermissionRequestUpdate, EnginePermissionRequestUpdate>>,
+	Assert<Equal<PermissionResolvedUpdate, EnginePermissionResolvedUpdate>>,
+	Assert<
+		Equal<
+			{ requestId: string; outcome: PermissionOutcome },
+			Inputs['permissions']['respond']
+		>
+	>,
 	// Inputs the client builds itself: must be accepted by the engine.
 	Assert<
 		{

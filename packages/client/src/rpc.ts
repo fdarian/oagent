@@ -3,6 +3,7 @@ import { RPCLink } from '@orpc/client/fetch';
 import type {
 	CancelResult,
 	JobInfo,
+	PermissionOutcome,
 	SendResult,
 	SessionInfo,
 	SessionResult,
@@ -29,6 +30,12 @@ export type RpcClient = {
 	jobs: {
 		get: Call<{ jobId: string }, JobInfo | undefined>;
 		wait: Call<{ jobId: string; timeoutMs: number }, WaitResult>;
+	};
+	permissions: {
+		respond: Call<
+			{ requestId: string; outcome: PermissionOutcome },
+			{ ok: true }
+		>;
 	};
 };
 

@@ -1,4 +1,8 @@
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import type {
+	PermissionOption,
+	SessionUpdate,
+	ToolCallUpdate,
+} from '@agentclientprotocol/sdk';
 
 /**
  * Public shapes are written out by hand so `dist/index.d.ts` stays
@@ -35,6 +39,16 @@ export type SessionStartInput = {
 				readonly base?: string | undefined;
 		  }
 		| undefined;
+	/**
+	 * `ask` holds each agent permission request until the consumer answers it
+	 * through `permissions.respond`. Defaults to `auto-approve`.
+	 */
+	readonly permission?: 'auto-approve' | 'ask' | undefined;
+	/**
+	 * The agent's own ACP session mode, passed through and applied every turn.
+	 * An unknown mode fails the first job.
+	 */
+	readonly mode?: string | undefined;
 };
 
 export type SessionStartResult = {
@@ -77,6 +91,17 @@ export type JobSummary = {
 	worktreeBranch?: string;
 };
 
+export type PendingPermission = {
+	requestId: string;
+	toolCall: ToolCallUpdate;
+	options: PermissionOption[];
+	createdAt: number;
+};
+
+export type PermissionOutcome =
+	| { type: 'selected'; optionId: string }
+	| { type: 'rejected' };
+
 export type SessionInfo = {
 	id: string;
 	title: string;
@@ -84,10 +109,13 @@ export type SessionInfo = {
 	createdAt: number;
 	backend: string;
 	acpCommand: { binary: string; args: string[] } | undefined;
+	permission: 'auto-approve' | 'ask';
+	mode: string | undefined;
 	model: string | undefined;
 	supportsModelSwitch: boolean;
 	status: JobStatus | undefined;
 	jobs: JobSummary[];
+	pendingPermissions: PendingPermission[];
 };
 
 export type JobInfo = {
@@ -105,6 +133,7 @@ export type JobInfo = {
 	harnessSessionId: string | undefined;
 	worktreePath: string | undefined;
 	worktreeBranch: string | undefined;
+	pendingPermissions: PendingPermission[];
 };
 
 export type SessionResultOptions = {
@@ -144,9 +173,29 @@ export type WaitResult =
 	  }
 	| { readonly status: 'cancelled'; readonly sessionId?: string };
 
+export type PermissionRequestUpdate = {
+	sessionUpdate: 'permission_request';
+	requestId: string;
+	toolCall: ToolCallUpdate;
+	options: PermissionOption[];
+};
+
+export type PermissionResolvedUpdate = {
+	sessionUpdate: 'permission_resolved';
+	requestId: string;
+	outcome: 'selected' | 'rejected' | 'cancelled';
+	/** Set when an option was chosen, including a reject option for `rejected`. */
+	optionId?: string;
+};
+
+export type JobUpdate =
+	| SessionUpdate
+	| PermissionRequestUpdate
+	| PermissionResolvedUpdate;
+
 export type JobEvent = {
 	readonly sequence: number;
-	readonly update: SessionUpdate;
+	readonly update: JobUpdate;
 };
 
 export type JobEventsOptions = {
