@@ -2,32 +2,12 @@
 	"name": "@oagent/client",
 	"version": "0.1.0",
 	"type": "module",
-	"private": false,
-	"description": "Effect client for driving oagent sessions from your own programs",
-	"license": "Apache-2.0",
-	"homepage": "https://github.com/fdarian/oagent",
-	"repository": {
-		"type": "git",
-		"url": "https://github.com/fdarian/oagent.git",
-		"directory": "packages/client"
-	},
-	"engines": {
-		"node": ">=18"
-	},
+	"private": true,
 	"exports": {
-		".": {
-			"types": "./dist/index.d.ts",
-			"default": "./dist/index.js"
-		}
+		".": "./src/index.ts"
 	},
-	"files": [
-		"dist"
-	],
-	"publishConfig": {
-		"access": "public"
-	},
+	"types": "./src/index.ts",
 	"scripts": {
-		"build": "tsdown",
 		"check:type": "tsrs --noEmit",
 		"check:lint": "biome check"
 	},
@@ -40,7 +20,6 @@
 		"@oagent/engine": "workspace:*",
 		"@orpc/server": "catalog:",
 		"effect": "catalog:",
-		"tsdown": "^0.23.8",
 		"tsrs": "catalog:",
 		"typescript": "catalog:"
 	},

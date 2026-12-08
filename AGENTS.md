@@ -20,6 +20,7 @@ Declared in `pnpm-workspace.yaml` (`apps/*`, `packages/*`, `services/*`).
 - `apps/cli` (`@oagent/cli`) — thin binary entry point.
 - `apps/web` (`@oagent/web`) — Vite + React SPA; type-imports `EngineRouter` from `@oagent/engine`.
 - `services/engine` (`@oagent/engine`) — Effect services (`Sessions`, `Jobs`, `OpenCode`), HTTP handlers, oRPC router.
+- `packages/client` (`@oagent/client`, private) — Effect client library over the engine's oRPC/SSE API; hand-written public types, checked against `EngineRouter` by `src/engine-contract.check.ts`.
 
 ## Architecture
 
@@ -28,6 +29,7 @@ Declared in `pnpm-workspace.yaml` (`apps/*`, `packages/*`, `services/*`).
 - `sessions.start` accepts inline `agent` definitions, mutually exclusive with `agent_type`, without saving agent configuration.
 
 - `apps/cli/src/index.ts` — CLI with `serve`, `service`, `mcp stdio`, `jobs`, `session`, `doctor`, and `claude mcp serve`. Only engine commands provide `Engine.layer`; thin MCP clients never acquire the database or recovery service. `serve` embeds the SPA and supports JSONL logging with 30-day retention; service commands manage the detached server and macOS launchd login item.
+- `packages/client` ships to consumers as the `oagent/client` subpath of the `oagent` package: `apps/cli/src/client.ts` re-exports it, `apps/cli/tsdown.config.ts` bundles it (with a self-contained `.d.ts` via `tsconfig.client.json`) into the gitignored `apps/cli/lib/client/`, and `build:client`/`prepack` run that build. Autostart runs `service ensure` through the installed `oagent` package's `bin/oagent.mjs` (version-matched), falling back to `oagent` on PATH.
 - `apps/cli/src/commands/{models,agents,aliases}.ts` — top-level `oagent models|agents|aliases` list valid `--model`/`--agent` values for `session start`, using the same `engine-cli.ts` helpers.
 - `apps/cli/src/commands/session/` — `oagent session start|send|result|history|cancel|list`, a thin oRPC client that exposes the MCP tools to shell callers. Every subcommand takes `--engine-url` and goes through `callEngine` in `apps/cli/src/lib/engine-cli.ts` (`ensureEngine` + `retryEngineRpc`), so it spawns a local engine on demand. `list` defaults to sessions under the current directory (`--cwd` overrides, `--all` lifts the filter). `start`/`send` take the prompt as an argument or from piped stdin, stream progress to stderr via `listenForTerminal`, and print the result to stdout; `--detach` prints IDs only. `history` prints the markdown from `services/engine/src/format/history.ts` (shared with the MCP `history` tool), or the structured `Sessions.history` result with `--json`. All waiting goes through `pollWait` in `apps/cli/src/lib/job-wait.ts`, shared with `jobs wait`. Engine `Session*` and `ModelResolutionError` failures map to ORPC errors in `services/engine/src/rpc/handler.ts` so their messages reach the CLI.
 - `apps/cli/src/lib/logging.ts` — shared Effect JSONL logging for `serve`: one file path, batched appends, serialized 30-day entry retention, and tracer events.

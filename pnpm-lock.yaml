@@ -230,6 +230,12 @@ importers:
 
   apps/cli:
     dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: 1.7.0
+        version: 1.7.0(zod@4.6.5)
+      '@orpc/client':
+        specifier: 'catalog:'
+        version: 2.0.0-beta.21
       zod:
         specifier: 'catalog:'
         version: 4.6.5
@@ -240,15 +246,15 @@ importers:
       '@modelcontextprotocol/server':
         specifier: 'catalog:'
         version: 2.3.0
+      '@oagent/client':
+        specifier: workspace:*
+        version: link:../../packages/client
       '@oagent/config':
         specifier: workspace:*
         version: link:../../packages/config
       '@oagent/engine':
         specifier: workspace:*
         version: link:../../services/engine
-      '@orpc/client':
-        specifier: 'catalog:'
-        version: 2.0.0-beta.21
       '@orpc/server':
         specifier: 'catalog:'
         version: 2.0.0-beta.21
@@ -261,6 +267,9 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.0.1
+      tsdown:
+        specifier: ^0.23.8
+        version: 0.23.8(oxc-resolver@11.21.2)(tsrs@0.18.0-ts7.1.0-dev.20260929)(tsx@4.23.15)(typescript@7.0.2)
       tsrs:
         specifier: 'catalog:'
         version: 0.18.0-ts7.1.0-dev.20260929
@@ -467,9 +476,6 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.0.1
-      tsdown:
-        specifier: ^0.23.8
-        version: 0.23.8(oxc-resolver@11.21.2)(tsrs@0.18.0-ts7.1.0-dev.20260929)(tsx@4.23.15)(typescript@7.0.2)
       tsrs:
         specifier: 'catalog:'
         version: 0.18.0-ts7.1.0-dev.20260929

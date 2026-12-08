@@ -1,9 +1,14 @@
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { Effect, Schema } from 'effect';
 import { OagentUnavailableError } from './errors.ts';
 
 export type AutoStartOptions = {
-	/** Executable to run `service ensure` with. Defaults to `oagent` on PATH. */
+	/**
+	 * Executable to run `service ensure` with. Defaults to the launcher of the
+	 * installed `oagent` package, then `oagent` on PATH.
+	 */
 	readonly binary?: string;
 	/** Idle duration after which an engine started on demand exits, e.g. `10m`. */
 	readonly idleExit?: string;
@@ -37,16 +42,43 @@ export function isLocalUrl(url: string): boolean {
 	);
 }
 
+type Command = { readonly file: string; readonly prefixArgs: string[] };
+
+/**
+ * Prefers the launcher of the installed `oagent` package so the engine matches
+ * this library's version, instead of whatever `oagent` is first on PATH.
+ */
+function resolveCommand(binary: string | undefined): Command {
+	if (binary !== undefined) return { file: binary, prefixArgs: [] };
+	try {
+		const packageJson = createRequire(import.meta.url).resolve(
+			'oagent/package.json',
+		);
+		return {
+			file: process.execPath,
+			prefixArgs: [join(dirname(packageJson), 'bin', 'oagent.mjs')],
+		};
+	} catch {
+		return { file: 'oagent', prefixArgs: [] };
+	}
+}
+
 export function runServiceEnsure(url: string, options: AutoStartOptions) {
-	const binary = options.binary ?? 'oagent';
-	const args = ['service', 'ensure', '--engine-url', url];
+	const command = resolveCommand(options.binary);
+	const args = [
+		...command.prefixArgs,
+		'service',
+		'ensure',
+		'--engine-url',
+		url,
+	];
 	if (options.idleExit !== undefined)
 		args.push('--idle-exit', options.idleExit);
 
 	return Effect.tryPromise({
 		try: (signal) =>
 			new Promise<void>((resolve, reject) => {
-				const child = spawn(binary, args, {
+				const child = spawn(command.file, args, {
 					stdio: ['ignore', 'ignore', 'pipe'],
 					signal,
 				});
@@ -62,7 +94,8 @@ export function runServiceEnsure(url: string, options: AutoStartOptions) {
 					}
 					reject(
 						new Error(
-							stderr.trim() || `${binary} service ensure exited with ${code}`,
+							stderr.trim() ||
+								`${command.file} service ensure exited with ${code}`,
 						),
 					);
 				});

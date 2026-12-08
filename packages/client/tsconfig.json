@@ -1,5 +1,5 @@
 {
 	"extends": "@oagent/config/tsconfig-library.json",
 	"compilerOptions": { "types": [] },
-	"include": ["src/**/*", "tsdown.config.ts"]
+	"include": ["src/**/*"]
 }
