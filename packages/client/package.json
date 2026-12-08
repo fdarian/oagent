@@ -1,0 +1,29 @@
+{
+	"name": "@oagent/client",
+	"version": "0.1.0",
+	"type": "module",
+	"private": true,
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"types": "./src/index.ts",
+	"scripts": {
+		"check:type": "tsrs --noEmit",
+		"check:lint": "biome check"
+	},
+	"dependencies": {
+		"@agentclientprotocol/sdk": "1.7.0",
+		"@orpc/client": "catalog:"
+	},
+	"devDependencies": {
+		"@oagent/config": "workspace:*",
+		"@oagent/engine": "workspace:*",
+		"@orpc/server": "catalog:",
+		"effect": "catalog:",
+		"tsrs": "catalog:",
+		"typescript": "catalog:"
+	},
+	"peerDependencies": {
+		"effect": "catalog:"
+	}
+}
