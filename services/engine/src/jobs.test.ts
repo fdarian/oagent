@@ -6,6 +6,7 @@ import { Db } from './db/client.ts';
 import * as schema from './db/schema.ts';
 import { type Harness, UnknownHarness } from './harness.ts';
 import { HarnessRegistry } from './harness-registry.ts';
+import { RecoveryTimings } from './job-recovery.ts';
 import { Jobs } from './jobs.ts';
 import { Settings } from './settings.ts';
 import { createTestDatabase } from './test-database.ts';
@@ -131,6 +132,179 @@ test.each([null, process.pid])(
 		database.sqlite.close();
 	},
 );
+
+describe('stranded job reconciliation', () => {
+	const setup = (heartbeatAgeMs: number, runnerPid: number) => {
+		const database = createDatabase();
+		const session = insertSession(database, {
+			uuid: 'stranded-session',
+			title: 'Stranded',
+			cwd: '/tmp',
+		});
+		database.db
+			.update(schema.sessions)
+			.set({ harness_session_id: 'ses_stranded' })
+			.where(eq(schema.sessions.id, session.id))
+			.run();
+		const job = database.db
+			.insert(schema.jobs)
+			.values({
+				uuid: 'stranded-job',
+				status: 'running',
+				prompt: 'original',
+				model: 'test',
+				session_id: session.id,
+				runner_pid: runnerPid,
+				heartbeat_at: new Date(Date.now() - heartbeatAgeMs),
+			})
+			.returning()
+			.get();
+		const make = (
+			timings: typeof RecoveryTimings.defaultValue extends () => infer T
+				? T
+				: never,
+		) =>
+			Jobs.make.pipe(
+				Effect.provideService(Db, database),
+				Effect.provideService(RecoveryTimings, timings),
+				Effect.provideService(
+					HarnessRegistry,
+					createHarnessRegistry({
+						backend: 'opencode',
+						runTurn: () =>
+							Effect.succeed({
+								sessionId: 'ses_stranded',
+								text: 'resumed',
+								stopReason: 'end_turn',
+							}),
+					} as unknown as Harness),
+				),
+				Effect.provideService(Agents, {} as Agents['Service']),
+				Effect.provideService(Worktrees, {} as Worktrees['Service']),
+			);
+		const row = () =>
+			database.db
+				.select()
+				.from(schema.jobs)
+				.where(eq(schema.jobs.id, job.id))
+				.get();
+		return { database, make, row };
+	};
+
+	test('a stale heartbeat on a live foreign pid is recovered at startup', async () => {
+		const runner = Bun.spawn(['sleep', '30']);
+		try {
+			const state = setup(120_000, runner.pid);
+			await Effect.runPromise(
+				Effect.scoped(
+					Effect.gen(function* () {
+						const jobs = yield* state.make({
+							heartbeatInterval: 60_000,
+							staleAfter: 45_000,
+							reconcileInterval: 60_000,
+						});
+						expect(
+							(yield* jobs.wait({ jobId: 'stranded-job', timeoutMs: 1_000 }))
+								.status,
+						).toBe('done');
+					}),
+				),
+			);
+			expect(state.row()?.resume_count).toBe(1);
+			expect(state.row()?.runner_pid).toBe(process.pid);
+			state.database.sqlite.close();
+		} finally {
+			runner.kill();
+		}
+	});
+
+	test('a fresh heartbeat on a live foreign pid is skipped, then recovered once stale', async () => {
+		const runner = Bun.spawn(['sleep', '30']);
+		try {
+			const state = setup(0, runner.pid);
+			await Effect.runPromise(
+				Effect.scoped(
+					Effect.gen(function* () {
+						yield* state.make({
+							heartbeatInterval: 60_000,
+							staleAfter: 300,
+							reconcileInterval: 40,
+						});
+						expect(state.row()?.status).toBe('running');
+						expect(state.row()?.resume_count).toBe(0);
+						for (let attempt = 0; attempt < 100; attempt++) {
+							if (state.row()?.status === 'done') break;
+							yield* Effect.sleep(20);
+						}
+					}),
+				),
+			);
+			expect(state.row()?.status).toBe('done');
+			expect(state.row()?.resume_count).toBe(1);
+			state.database.sqlite.close();
+		} finally {
+			runner.kill();
+		}
+	});
+
+	test('live fibers keep their heartbeat fresh and are not reconciled', async () => {
+		const database = createDatabase();
+		const session = insertSession(database, {
+			uuid: 'beating-session',
+			title: 'Beating',
+			cwd: '/tmp',
+		});
+		database.db
+			.update(schema.sessions)
+			.set({ harness_session_id: 'ses_beating' })
+			.where(eq(schema.sessions.id, session.id))
+			.run();
+		let turns = 0;
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* Jobs.make.pipe(
+						Effect.provideService(Db, database),
+						Effect.provideService(RecoveryTimings, {
+							heartbeatInterval: 20,
+							staleAfter: 100,
+							reconcileInterval: 20,
+						}),
+						Effect.provideService(
+							HarnessRegistry,
+							createHarnessRegistry({
+								backend: 'opencode',
+								runTurn: () => {
+									turns++;
+									return Effect.never;
+								},
+							} as unknown as Harness),
+						),
+						Effect.provideService(Agents, {} as Agents['Service']),
+						Effect.provideService(Worktrees, {} as Worktrees['Service']),
+					);
+					const started = yield* jobs.start({
+						session,
+						prompt: 'original',
+						model: 'opencode:test',
+					});
+					yield* Effect.sleep(400);
+					const row = database.db
+						.select()
+						.from(schema.jobs)
+						.where(eq(schema.jobs.uuid, started.jobId))
+						.get();
+					expect(row?.resume_count).toBe(0);
+					expect(Date.now() - (row?.heartbeat_at?.getTime() ?? 0)).toBeLessThan(
+						100,
+					);
+				}),
+			),
+		);
+		expect(turns).toBe(1);
+		database.sqlite.close();
+	});
+});
 
 describe('start model reasoning effort', () => {
 	const cases = [

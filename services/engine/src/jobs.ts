@@ -4,7 +4,16 @@ import { EventEmitter } from 'node:events';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { randomUUIDv7 } from 'bun';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
-import { Context, Effect, Exit, Fiber, Layer, Option, Schema } from 'effect';
+import {
+	type Cause,
+	Context,
+	Effect,
+	Exit,
+	Fiber,
+	Layer,
+	Option,
+	Schema,
+} from 'effect';
 import {
 	type AgentNotMappedForBackend,
 	Agents,
@@ -26,6 +35,8 @@ import { HarnessRegistry } from './harness-registry.ts';
 import {
 	continuationPrompt,
 	isRunnerAlive,
+	isRunnerLive,
+	RecoveryTimings,
 	recoveryDecision,
 } from './job-recovery.ts';
 import { ModelResolutionError, parseModelInput } from './model-input.ts';
@@ -185,6 +196,8 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		const worktrees = yield* Worktrees;
 		const agents = yield* Agents;
 		const dbService = yield* Db;
+		const timings = yield* RecoveryTimings;
+		const engineStartedAt = Date.now();
 		const db = dbService.db;
 
 		const unsupportedSuffixBackends: ReadonlySet<HarnessId> = new Set([
@@ -776,6 +789,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 									uuid,
 									status: 'running',
 									runner_pid: process.pid,
+									heartbeat_at: new Date(),
 									prompt: input.prompt,
 									model: rest,
 									reasoning_effort: reasoningEffort,
@@ -1653,83 +1667,150 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		);
 		yield* Effect.addFinalizer(() => shutdown);
 
-		const stranded = db
-			.select({ job: schema.jobs, session: schema.sessions })
-			.from(schema.jobs)
-			.innerJoin(
-				schema.sessions,
-				eq(schema.jobs.session_id, schema.sessions.id),
-			)
-			.where(eq(schema.jobs.status, 'running'))
-			.all();
-		for (const row of stranded) {
-			const alive =
-				row.job.runner_pid === null || row.job.runner_pid === process.pid
-					? false
-					: yield* isRunnerAlive(row.job.runner_pid).pipe(Effect.orDie);
-			const decision = recoveryDecision({
-				runnerAlive: alive,
-				resumeCount: row.job.resume_count,
-				backend: row.session.backend,
-				interruptedAt: row.job.interrupted_at,
-				harnessSessionId: row.session.harness_session_id,
-				model: row.job.model,
+		const recoverRow = (row: {
+			job: typeof schema.jobs.$inferSelect;
+			session: typeof schema.sessions.$inferSelect;
+		}) =>
+			Effect.gen(function* () {
+				const pidAlive =
+					row.job.runner_pid === null || row.job.runner_pid === process.pid
+						? false
+						: yield* isRunnerAlive(row.job.runner_pid).pipe(Effect.orDie);
+				const alive = isRunnerLive({
+					runnerPid: row.job.runner_pid,
+					heartbeatAt: row.job.heartbeat_at,
+					now: Date.now(),
+					engineStartedAt,
+					ownPid: process.pid,
+					staleAfter: timings.staleAfter,
+					pidAlive,
+				});
+				const decision = recoveryDecision({
+					runnerAlive: alive,
+					resumeCount: row.job.resume_count,
+					backend: row.session.backend,
+					interruptedAt: row.job.interrupted_at,
+					harnessSessionId: row.session.harness_session_id,
+					model: row.job.model,
+				});
+				if (decision === 'skip') return;
+				if (decision !== 'resume') {
+					db.update(schema.jobs)
+						.set({
+							status: 'error',
+							error_message: decision.error,
+							terminated_at: new Date(),
+						})
+						.where(eq(schema.jobs.id, row.job.id))
+						.run();
+					return;
+				}
+				if (row.job.model === null) return;
+				const backend = row.session.backend;
+				const reservation: JobReservation = {
+					internalId: row.job.id,
+					jobId: row.job.uuid,
+					prompt: continuationPrompt,
+					cwd: row.session.cwd,
+					backend,
+					model: row.job.model,
+					reasoningEffort: row.job.reasoning_effort ?? undefined,
+					agentTarget: undefined,
+					session: row.session,
+				};
+				yield* Effect.gen(function* () {
+					const agentTarget =
+						row.job.agent_target !== null
+							? row.job.agent_target
+							: row.job.agent_type === null
+								? undefined
+								: yield* agents.resolve(row.job.agent_type, backend);
+					const claimed = db
+						.update(schema.jobs)
+						.set({
+							runner_pid: process.pid,
+							heartbeat_at: new Date(),
+							interrupted_at: null,
+							resume_count: row.job.resume_count + 1,
+						})
+						.where(
+							and(
+								eq(schema.jobs.id, row.job.id),
+								eq(schema.jobs.resume_count, row.job.resume_count),
+								eq(schema.jobs.status, 'running'),
+							),
+						)
+						.returning({ id: schema.jobs.id })
+						.get();
+					if (claimed !== undefined)
+						yield* runReserved({
+							reservation: { ...reservation, agentTarget },
+						});
+				}).pipe(
+					Effect.catch((error) => failReserved(reservation, error)),
+					Effect.orDie,
+				);
 			});
-			if (decision === 'skip') continue;
-			if (decision !== 'resume') {
-				db.update(schema.jobs)
-					.set({
-						status: 'error',
-						error_message: decision.error,
-						terminated_at: new Date(),
-					})
-					.where(eq(schema.jobs.id, row.job.id))
-					.run();
-				continue;
-			}
-			if (row.job.model === null) continue;
-			const backend = row.session.backend;
-			const reservation: JobReservation = {
-				internalId: row.job.id,
-				jobId: row.job.uuid,
-				prompt: continuationPrompt,
-				cwd: row.session.cwd,
-				backend,
-				model: row.job.model,
-				reasoningEffort: row.job.reasoning_effort ?? undefined,
-				agentTarget: undefined,
-				session: row.session,
-			};
-			yield* Effect.gen(function* () {
-				const agentTarget =
-					row.job.agent_target !== null
-						? row.job.agent_target
-						: row.job.agent_type === null
-							? undefined
-							: yield* agents.resolve(row.job.agent_type, backend);
-				const claimed = db
-					.update(schema.jobs)
-					.set({
-						runner_pid: process.pid,
-						interrupted_at: null,
-						resume_count: row.job.resume_count + 1,
-					})
-					.where(
-						and(
-							eq(schema.jobs.id, row.job.id),
-							eq(schema.jobs.resume_count, row.job.resume_count),
-							eq(schema.jobs.status, 'running'),
-						),
+
+		const recoverStranded = (
+			onRowFailure: (cause: Cause.Cause<never>) => Effect.Effect<void>,
+		) =>
+			Effect.gen(function* () {
+				const stranded = db
+					.select({ job: schema.jobs, session: schema.sessions })
+					.from(schema.jobs)
+					.innerJoin(
+						schema.sessions,
+						eq(schema.jobs.session_id, schema.sessions.id),
 					)
-					.returning({ id: schema.jobs.id })
-					.get();
-				if (claimed !== undefined)
-					yield* runReserved({ reservation: { ...reservation, agentTarget } });
-			}).pipe(
-				Effect.catch((error) => failReserved(reservation, error)),
-				Effect.orDie,
+					.where(eq(schema.jobs.status, 'running'))
+					.all();
+				for (const row of stranded) {
+					if (lifecycle.shuttingDown) return;
+					if (liveFibers.has(row.job.uuid) || closingJobs.has(row.job.uuid))
+						continue;
+					yield* recoverRow(row).pipe(Effect.catchCause(onRowFailure));
+				}
+			});
+
+		yield* recoverStranded((cause) => Effect.failCause(cause));
+
+		const heartbeat = Effect.sync(() => {
+			const ids = Array.from(liveFibers.keys());
+			if (ids.length === 0) return;
+			db.update(schema.jobs)
+				.set({ heartbeat_at: new Date() })
+				.where(
+					and(
+						inArray(schema.jobs.uuid, ids),
+						eq(schema.jobs.status, 'running'),
+					),
+				)
+				.run();
+		});
+		const everyInterval = (interval: number, run: Effect.Effect<void>) =>
+			Effect.forever(
+				Effect.sleep(interval).pipe(
+					Effect.andThen(
+						run.pipe(
+							Effect.catchCause((cause) =>
+								Effect.logError('background job maintenance failed', cause),
+							),
+						),
+					),
+				),
 			);
-		}
+		yield* Effect.forkScoped(
+			everyInterval(timings.heartbeatInterval, heartbeat),
+		);
+		yield* Effect.forkScoped(
+			everyInterval(
+				timings.reconcileInterval,
+				recoverStranded((cause) =>
+					Effect.logError('recovering a stranded job failed', cause),
+				),
+			),
+		);
 
 		return {
 			start,
