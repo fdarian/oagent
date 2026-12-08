@@ -11,15 +11,19 @@ export function handleJobEvents(
 	}
 
 	let unsubscribe = (): void => {};
+	let stopKeepAlive = (): void => {};
 	let closed = false;
 
 	const stream = new ReadableStream({
 		start(controller) {
 			const encode = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+			const encodeEvent = (sequence: number, data: unknown) =>
+				`id: ${sequence}\n${encode(data)}`;
 
 			const safeClose = () => {
 				if (closed) return;
 				closed = true;
+				stopKeepAlive();
 				controller.close();
 			};
 			const safeEnqueue = (data: string) => {
@@ -44,6 +48,11 @@ export function handleJobEvents(
 				return;
 			}
 
+			const keepAlive = setInterval(() => {
+				safeEnqueue(': keep-alive\n\n');
+			}, 25_000);
+			stopKeepAlive = () => clearInterval(keepAlive);
+
 			const listener = (
 				payload: Parameters<Parameters<Jobs['Service']['subscribe']>[1]>[0],
 			) => {
@@ -62,7 +71,7 @@ export function handleJobEvents(
 					}
 					if (payload.sequence > maxSequence) {
 						maxSequence = payload.sequence;
-						safeEnqueue(encode(payload.event));
+						safeEnqueue(encodeEvent(payload.sequence, payload.event));
 					}
 				} else {
 					buffer.push(payload);
@@ -90,7 +99,7 @@ export function handleJobEvents(
 							onAbort();
 							return;
 						}
-						safeEnqueue(encode(item.event));
+						safeEnqueue(encodeEvent(item.sequence, item.event));
 						if (item.sequence > maxSequence) maxSequence = item.sequence;
 					}
 					if (page.nextCursor === null) break;
@@ -117,7 +126,7 @@ export function handleJobEvents(
 					}
 					if (payload.sequence > maxSequence) {
 						maxSequence = payload.sequence;
-						safeEnqueue(encode(payload.event));
+						safeEnqueue(encodeEvent(payload.sequence, payload.event));
 					}
 				}
 				buffer.length = 0;
@@ -137,6 +146,7 @@ export function handleJobEvents(
 		},
 		cancel(_reason) {
 			closed = true;
+			stopKeepAlive();
 			unsubscribe();
 		},
 	});
