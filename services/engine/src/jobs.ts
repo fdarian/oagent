@@ -352,6 +352,10 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		// Jobs whose `liveEmitters` entry was created by `subscribe` for a running
 		// job with no local fiber; `runReserved` adopts it on resume.
 		const watchedJobs = new Set<string>();
+		// Rows this engine reserved or claimed that have no `liveFibers` entry yet
+		// (worktree creation, harness resolution). Recovery must not claim them,
+		// and the heartbeat keeps them fresh meanwhile.
+		const reservedJobs = new Set<string>();
 		const shutdownJobs = new Set<string>();
 		const lifecycle = { shuttingDown: false };
 		const jobsEmitter = new EventEmitter();
@@ -841,6 +845,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					});
 				}
 				const internalId = jobRow.id;
+				reservedJobs.add(uuid);
 				jobsEmitter.emit('change', { type: 'created', jobId: uuid });
 				return {
 					internalId,
@@ -855,13 +860,16 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				};
 			});
 
-		// Ends streams watching a job that no local fiber owns once its row is no
-		// longer running; fiber-owned emitters settle through `closeResources`.
+		// Ends streams on an emitter that no local fiber owns (a watcher emitter, or
+		// one `runReserved` registered before a failure ahead of the fork);
+		// fiber-owned emitters settle through `closeResources`.
 		const settleWatchers = (jobId: string): void => {
-			if (!watchedJobs.delete(jobId)) return;
+			if (liveFibers.has(jobId)) return;
+			watchedJobs.delete(jobId);
 			const emitter = liveEmitters.get(jobId);
+			if (emitter === undefined) return;
 			liveEmitters.delete(jobId);
-			emitter?.emit(TERMINAL_EVENT);
+			emitter.emit(TERMINAL_EVENT);
 		};
 
 		const failReserved = (
@@ -870,6 +878,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		): Effect.Effect<void, JobStartError, never> =>
 			Effect.try({
 				try: () => {
+					reservedJobs.delete(reservation.jobId);
 					const failed = db
 						.update(schema.jobs)
 						.set({
@@ -962,6 +971,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					.where(eq(schema.jobs.id, input.reservation.internalId))
 					.get();
 				if (current?.status !== 'running') {
+					reservedJobs.delete(input.reservation.jobId);
 					return { jobId: input.reservation.jobId };
 				}
 
@@ -1171,6 +1181,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				);
 
 				liveFibers.set(input.reservation.jobId, fiber);
+				reservedJobs.delete(input.reservation.jobId);
 				return { jobId: input.reservation.jobId };
 			}).pipe(
 				Effect.uninterruptible,
@@ -1178,6 +1189,13 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					failReserved(input.reservation, error).pipe(
 						Effect.andThen(Effect.fail(error)),
 					),
+				),
+				// Defects skip `failReserved`; without this the heartbeat would keep a
+				// runner-less row fresh forever.
+				Effect.onError(() =>
+					Effect.sync(() => {
+						reservedJobs.delete(input.reservation.jobId);
+					}),
 				),
 			);
 		};
@@ -1708,6 +1726,23 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		);
 		yield* Effect.addFinalizer(() => shutdown);
 
+		const isOwnedLocally = (jobId: string): boolean =>
+			liveFibers.has(jobId) ||
+			closingJobs.has(jobId) ||
+			reservedJobs.has(jobId);
+
+		/** Row is still running under the runner and heartbeat the snapshot saw. */
+		const unchangedSince = (job: typeof schema.jobs.$inferSelect) =>
+			and(
+				eq(schema.jobs.status, 'running'),
+				job.heartbeat_at === null
+					? isNull(schema.jobs.heartbeat_at)
+					: eq(schema.jobs.heartbeat_at, job.heartbeat_at),
+				job.runner_pid === null
+					? isNull(schema.jobs.runner_pid)
+					: eq(schema.jobs.runner_pid, job.runner_pid),
+			);
+
 		const recoverRow = (row: {
 			job: typeof schema.jobs.$inferSelect;
 			session: typeof schema.sessions.$inferSelect;
@@ -1735,16 +1770,28 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					model: row.job.model,
 				});
 				if (decision === 'skip') return;
+				// The liveness probe above is async, so the job may have been
+				// reserved or started here since the snapshot was read.
+				if (isOwnedLocally(row.job.uuid)) return;
 				if (decision !== 'resume') {
-					db.update(schema.jobs)
+					const gaveUp = db
+						.update(schema.jobs)
 						.set({
 							status: 'error',
 							error_message: decision.error,
 							terminated_at: new Date(),
 						})
-						.where(eq(schema.jobs.id, row.job.id))
-						.run();
-					settleWatchers(row.job.uuid);
+						.where(and(eq(schema.jobs.id, row.job.id), unchangedSince(row.job)))
+						.returning({ id: schema.jobs.id })
+						.get();
+					if (gaveUp !== undefined) {
+						settleWatchers(row.job.uuid);
+						jobsEmitter.emit('change', {
+							type: 'status',
+							jobId: row.job.uuid,
+							status: 'error',
+						});
+					}
 					return;
 				}
 				if (row.job.model === null) return;
@@ -1779,15 +1826,17 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 							and(
 								eq(schema.jobs.id, row.job.id),
 								eq(schema.jobs.resume_count, row.job.resume_count),
-								eq(schema.jobs.status, 'running'),
+								unchangedSince(row.job),
 							),
 						)
 						.returning({ id: schema.jobs.id })
 						.get();
-					if (claimed !== undefined)
+					if (claimed !== undefined) {
+						reservedJobs.add(row.job.uuid);
 						yield* runReserved({
 							reservation: { ...reservation, agentTarget },
 						});
+					}
 				}).pipe(
 					Effect.catch((error) => failReserved(reservation, error)),
 					Effect.orDie,
@@ -1809,8 +1858,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					.all();
 				for (const row of stranded) {
 					if (lifecycle.shuttingDown) return;
-					if (liveFibers.has(row.job.uuid) || closingJobs.has(row.job.uuid))
-						continue;
+					if (isOwnedLocally(row.job.uuid)) continue;
 					yield* recoverRow(row).pipe(Effect.catchCause(onRowFailure));
 				}
 			});
@@ -1830,7 +1878,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 		});
 
 		const heartbeat = Effect.sync(() => {
-			const ids = Array.from(liveFibers.keys());
+			const ids = Array.from(new Set([...liveFibers.keys(), ...reservedJobs]));
 			if (ids.length === 0) return;
 			db.update(schema.jobs)
 				.set({ heartbeat_at: new Date() })

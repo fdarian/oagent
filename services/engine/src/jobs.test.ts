@@ -306,6 +306,287 @@ describe('stranded job reconciliation', () => {
 	});
 });
 
+describe('recovery guards', () => {
+	const timings = {
+		heartbeatInterval: 20,
+		staleAfter: 100,
+		reconcileInterval: 20,
+	};
+	const resumingHarness = {
+		backend: 'opencode',
+		runTurn: () =>
+			Effect.succeed({
+				sessionId: 'ses_guard',
+				text: 'resumed',
+				stopReason: 'end_turn',
+			}),
+	} as unknown as Harness;
+
+	const insertRunningJob = (
+		database: ReturnType<typeof createDatabase>,
+		input: {
+			uuid: string;
+			runnerPid: number;
+			heartbeatAgeMs: number;
+			resumeCount?: number;
+			agentType?: string;
+		},
+	) => {
+		const session = insertSession(database, {
+			uuid: `${input.uuid}-session`,
+			title: input.uuid,
+			cwd: '/tmp',
+		});
+		database.db
+			.update(schema.sessions)
+			.set({ harness_session_id: 'ses_guard' })
+			.where(eq(schema.sessions.id, session.id))
+			.run();
+		const job = database.db
+			.insert(schema.jobs)
+			.values({
+				uuid: input.uuid,
+				status: 'running',
+				prompt: 'original',
+				model: 'test',
+				agent_type: input.agentType,
+				session_id: session.id,
+				runner_pid: input.runnerPid,
+				heartbeat_at: new Date(Date.now() - input.heartbeatAgeMs),
+				resume_count: input.resumeCount ?? 0,
+			})
+			.returning()
+			.get();
+		if (job === undefined) throw new Error('Expected inserted job');
+		return job;
+	};
+
+	const rowOf = (database: ReturnType<typeof createDatabase>, id: number) =>
+		database.db.select().from(schema.jobs).where(eq(schema.jobs.id, id)).get();
+
+	/**
+	 * Startup recovery handles the slow job first and parks on its agent
+	 * lookup, so the second row is judged against a snapshot that has gone stale
+	 * by the time it is reached. `changeSecond` mutates the second row meanwhile.
+	 */
+	const recoverWithStaleSnapshot = async (input: {
+		secondResumeCount: number;
+		changeSecond: (
+			database: ReturnType<typeof createDatabase>,
+			job: typeof schema.jobs.$inferSelect,
+		) => void;
+	}) => {
+		const database = createDatabase();
+		const runner = Bun.spawn(['sleep', '30']);
+		try {
+			insertRunningJob(database, {
+				uuid: 'slow-job',
+				runnerPid: runner.pid,
+				heartbeatAgeMs: 120_000,
+				agentType: 'slow',
+			});
+			const second = insertRunningJob(database, {
+				uuid: 'second-job',
+				runnerPid: runner.pid,
+				heartbeatAgeMs: 120_000,
+				resumeCount: input.secondResumeCount,
+			});
+			const resolving = Promise.withResolvers<void>();
+			const entered = Promise.withResolvers<void>();
+			const starting = Effect.runPromise(
+				Effect.scoped(
+					Effect.gen(function* () {
+						const jobs = yield* Jobs.make.pipe(
+							Effect.provideService(Db, database),
+							Effect.provideService(RecoveryTimings, {
+								heartbeatInterval: 60_000,
+								staleAfter: 45_000,
+								reconcileInterval: 60_000,
+							}),
+							Effect.provideService(
+								HarnessRegistry,
+								createHarnessRegistry(resumingHarness),
+							),
+							Effect.provideService(Agents, {
+								resolve: () =>
+									Effect.promise(async () => {
+										entered.resolve();
+										await resolving.promise;
+										return undefined;
+									}),
+							} as unknown as Agents['Service']),
+							Effect.provideService(Worktrees, {} as Worktrees['Service']),
+						);
+						yield* jobs.wait({ jobId: 'slow-job', timeoutMs: 1_000 });
+					}),
+				),
+			);
+			await entered.promise;
+			input.changeSecond(database, second);
+			resolving.resolve();
+			await starting;
+			return rowOf(database, second.id);
+		} finally {
+			runner.kill();
+			database.sqlite.close();
+		}
+	};
+
+	test('the claim fails when a runner refreshed the heartbeat after the snapshot', async () => {
+		const second = await recoverWithStaleSnapshot({
+			secondResumeCount: 0,
+			changeSecond: (database, job) =>
+				database.db
+					.update(schema.jobs)
+					.set({ heartbeat_at: new Date() })
+					.where(eq(schema.jobs.id, job.id))
+					.run(),
+		});
+
+		expect(second?.status).toBe('running');
+		expect(second?.resume_count).toBe(0);
+	});
+
+	test('giving up never overwrites a row that finished after the snapshot', async () => {
+		const second = await recoverWithStaleSnapshot({
+			secondResumeCount: 3,
+			changeSecond: (database, job) =>
+				database.db
+					.update(schema.jobs)
+					.set({ status: 'done', text: 'finished', terminated_at: new Date() })
+					.where(eq(schema.jobs.id, job.id))
+					.run(),
+		});
+
+		expect(second?.status).toBe('done');
+		expect(second?.error_message).toBeNull();
+	});
+
+	test('giving up never overwrites a row whose heartbeat was refreshed after the snapshot', async () => {
+		const second = await recoverWithStaleSnapshot({
+			secondResumeCount: 3,
+			changeSecond: (database, job) =>
+				database.db
+					.update(schema.jobs)
+					.set({ heartbeat_at: new Date() })
+					.where(eq(schema.jobs.id, job.id))
+					.run(),
+		});
+
+		expect(second?.status).toBe('running');
+	});
+
+	test('a job still starting locally is not resumed by the reconciler', async () => {
+		const database = createDatabase();
+		const session = insertSession(database, {
+			uuid: 'starting-session',
+			title: 'Starting',
+			cwd: '/repo',
+		});
+		database.db
+			.update(schema.sessions)
+			.set({ harness_session_id: 'ses_guard' })
+			.where(eq(schema.sessions.id, session.id))
+			.run();
+		const releaseWorktree = Promise.withResolvers<string>();
+		let turns = 0;
+		await Effect.runPromise(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* Jobs.make.pipe(
+						Effect.provideService(Db, database),
+						Effect.provideService(RecoveryTimings, timings),
+						Effect.provideService(
+							HarnessRegistry,
+							createHarnessRegistry({
+								backend: 'opencode',
+								runTurn: () => {
+									turns++;
+									return Effect.never;
+								},
+							} as unknown as Harness),
+						),
+						Effect.provideService(Agents, {} as Agents['Service']),
+						Effect.provideService(Worktrees, {
+							create: () => Effect.promise(() => releaseWorktree.promise),
+						} as unknown as Worktrees['Service']),
+					);
+					const starting = yield* Effect.forkChild(
+						jobs.start({
+							session,
+							prompt: 'first',
+							model: 'opencode:test',
+							worktree: {},
+						}),
+					);
+					yield* Effect.sleep(500);
+					const during = database.db.select().from(schema.jobs).get();
+					expect(during?.status).toBe('running');
+					expect(during?.resume_count).toBe(0);
+					expect(turns).toBe(0);
+					releaseWorktree.resolve('/repo-worktree');
+					yield* Fiber.join(starting);
+					yield* Effect.sleep(200);
+				}),
+			),
+		);
+		expect(turns).toBe(1);
+		expect(database.db.select().from(schema.jobs).get()?.resume_count).toBe(0);
+		database.sqlite.close();
+	});
+
+	test('a reservation that fails before the fork still ends open streams once', async () => {
+		const database = createDatabase();
+		const session = insertSession(database, {
+			uuid: 'prefork-session',
+			title: 'Prefork',
+			cwd: '/tmp',
+		});
+		const received: string[] = [];
+		const exit = await Effect.runPromiseExit(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const jobs = yield* Jobs.make.pipe(
+						Effect.provideService(Db, database),
+						Effect.provideService(RecoveryTimings, {
+							heartbeatInterval: 60_000,
+							staleAfter: 60_000,
+							reconcileInterval: 60_000,
+						}),
+						Effect.provideService(
+							HarnessRegistry,
+							createHarnessRegistry({
+								backend: 'opencode',
+								runTurn: () => {
+									throw new Error('harness exploded before the fork');
+								},
+							} as unknown as Harness),
+						),
+						Effect.provideService(Agents, {} as Agents['Service']),
+						Effect.provideService(Worktrees, {} as Worktrees['Service']),
+					);
+					jobs.subscribeJobs((change) => {
+						if (change.type !== 'created') return;
+						jobs.subscribe(change.jobId, (payload) => {
+							received.push(payload.type);
+						});
+					});
+					yield* jobs.start({
+						session,
+						prompt: 'first',
+						model: 'opencode:test',
+					});
+				}),
+			),
+		);
+
+		expect(exit._tag).toBe('Failure');
+		expect(received).toEqual(['terminal']);
+		expect(database.db.select().from(schema.jobs).get()?.status).toBe('error');
+		database.sqlite.close();
+	});
+});
+
 describe('start model reasoning effort', () => {
 	const cases = [
 		{
