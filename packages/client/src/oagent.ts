@@ -23,10 +23,11 @@ import {
 	OagentUnavailableError,
 } from './errors.ts';
 import { createRpcClient } from './rpc.ts';
-import { decodeSseBody, jobChangeStream, jobEventStream } from './sse.ts';
+import { decodeSseBody, jobChangeStream, resumableJobEvents } from './sse.ts';
 import type {
 	JobChange,
 	JobEvent,
+	JobEventsOptions,
 	SessionResult,
 	SessionResultOptions,
 	SessionStartInput,
@@ -132,10 +133,25 @@ function makeOagent(options: OagentOptions = {}) {
 		const call = <A>(run: (signal: AbortSignal) => Promise<A>) =>
 			withAutoStart(Effect.tryPromise({ try: run, catch: toTransportError }));
 
-		const openEventStream = (path: string) =>
+		const httpFailure = (status: number, body: string) =>
+			status === 503
+				? // The engine answers 503 while it restarts, so a retry can succeed.
+					unavailable(new Error(body.trim() || 'HTTP 503'))
+				: new OagentRequestError({
+						code: `HTTP_${status}`,
+						message: body.trim() || `Engine responded with HTTP ${status}`,
+						status,
+					});
+
+		const openEventStream = (
+			path: string,
+			headers: Readonly<Record<string, string>> = {},
+		) =>
 			withAutoStart(
 				http
-					.get(`${url}${path}`, { headers: { accept: 'text/event-stream' } })
+					.get(`${url}${path}`, {
+						headers: { accept: 'text/event-stream', ...headers },
+					})
 					.pipe(
 						Effect.mapError(toTransportError),
 						Effect.flatMap((response) => {
@@ -145,27 +161,19 @@ function makeOagent(options: OagentOptions = {}) {
 							return response.text.pipe(
 								Effect.mapError(toTransportError),
 								Effect.flatMap((body) =>
-									Effect.fail(
-										new OagentRequestError({
-											code: `HTTP_${response.status}`,
-											message:
-												body.trim() ||
-												`Engine responded with HTTP ${response.status}`,
-											status: response.status,
-										}),
-									),
+									Effect.fail(httpFailure(response.status, body)),
 								),
 							);
 						}),
 					),
 			);
 
-		const eventFrames = (path: string) =>
-			Stream.unwrap(
-				openEventStream(path).pipe(
-					Effect.map((response) => decodeSseBody(response.stream, url)),
-				),
+		const connectFrames = (path: string, headers?: Record<string, string>) =>
+			openEventStream(path, headers).pipe(
+				Effect.map((response) => decodeSseBody(response.stream, url)),
 			);
+
+		const eventFrames = (path: string) => Stream.unwrap(connectFrames(path));
 
 		const waitForJob = (
 			jobId: string,
@@ -218,11 +226,21 @@ function makeOagent(options: OagentOptions = {}) {
 				get: (jobId: string) =>
 					call((signal) => rpc.jobs.get({ jobId }, { signal })),
 				wait: waitForJob,
-				events: (jobId: string): Stream.Stream<JobEvent, OagentError> =>
-					jobEventStream(
-						eventFrames(`/jobs/${encodeURIComponent(jobId)}/events`),
+				events: (
+					jobId: string,
+					eventsOptions?: JobEventsOptions,
+				): Stream.Stream<JobEvent, OagentError> =>
+					resumableJobEvents({
+						connect: (lastSequence) =>
+							connectFrames(
+								`/jobs/${encodeURIComponent(jobId)}/events`,
+								lastSequence === undefined
+									? undefined
+									: { 'last-event-id': String(lastSequence) },
+							),
 						url,
-					),
+						after: eventsOptions?.after,
+					}),
 				changes: (): Stream.Stream<JobChange, OagentError> =>
 					jobChangeStream(eventFrames('/jobs/events'), url),
 			},

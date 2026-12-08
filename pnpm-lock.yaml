@@ -473,6 +473,9 @@ importers:
       '@orpc/server':
         specifier: 'catalog:'
         version: 2.0.0-beta.21
+      '@types/bun':
+        specifier: ^1.4.2
+        version: 1.4.2
       effect:
         specifier: 'catalog:'
         version: 4.0.1
