@@ -8,6 +8,7 @@ import type {
 import { Effect, Exit, Fiber, Schedule, Scope } from 'effect';
 import {
 	AcpForkNotSupportedError,
+	AcpSessionError,
 	createAcpConnection,
 	forkAcpSession,
 	makeAcpAgent,
@@ -716,6 +717,24 @@ describe('ACP session fork', () => {
 });
 
 describe('shared ACP connection', () => {
+	test('fails with AcpSessionError when the adapter cannot be spawned', async () => {
+		const binary = '/nonexistent/oagent-acp-adapter';
+		const error = await Effect.runPromise(
+			Effect.scoped(
+				createAcpConnection({
+					binary,
+					args: [],
+					clientInfoName: 'oagent-test',
+				}),
+			).pipe(Effect.flip),
+		);
+
+		expect(error).toBeInstanceOf(AcpSessionError);
+		expect(error.message).toContain(
+			`Could not start ACP adapter \`${binary}\`: `,
+		);
+	});
+
 	test('respawns the harness when the cached process dies between turns', async () => {
 		const runTurn = (agent: Effect.Success<ReturnType<typeof makeAcpAgent>>) =>
 			agent

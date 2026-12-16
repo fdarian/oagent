@@ -301,36 +301,45 @@ export function createAcpConnection(
 ): Effect.Effect<AcpConnection, AcpSessionError, Scope> {
 	return Effect.gen(function* () {
 		const subprocess = yield* Effect.acquireRelease(
-			Effect.sync(() => {
-				const transport = {
-					controller: undefined as
-						| TransformStreamDefaultController<Uint8Array>
-						| undefined,
-				};
-				const transform = new TransformStream<Uint8Array, Uint8Array>({
-					start: (controller) => {
-						transport.controller = controller;
-					},
-				});
-				const configuredEnv =
-					config.env === undefined
-						? undefined
-						: typeof config.env === 'function'
-							? config.env()
-							: config.env;
-				const env =
-					configuredEnv === undefined
-						? undefined
-						: { ...process.env, ...configuredEnv };
-				const proc = Bun.spawn([config.binary, ...config.args], {
-					stdin: transform.readable,
-					stdout: 'pipe',
-					stderr: 'inherit',
-					cwd: process.cwd(),
-					env,
-					detached: true,
-				});
-				return { transform, proc, transport };
+			Effect.try({
+				try: () => {
+					const transport = {
+						controller: undefined as
+							| TransformStreamDefaultController<Uint8Array>
+							| undefined,
+					};
+					const transform = new TransformStream<Uint8Array, Uint8Array>({
+						start: (controller) => {
+							transport.controller = controller;
+						},
+					});
+					const configuredEnv =
+						config.env === undefined
+							? undefined
+							: typeof config.env === 'function'
+								? config.env()
+								: config.env;
+					const env =
+						configuredEnv === undefined
+							? undefined
+							: { ...process.env, ...configuredEnv };
+					const proc = Bun.spawn([config.binary, ...config.args], {
+						stdin: transform.readable,
+						stdout: 'pipe',
+						stderr: 'inherit',
+						cwd: process.cwd(),
+						env,
+						detached: true,
+					});
+					return { transform, proc, transport };
+				},
+				catch: (cause) =>
+					new AcpSessionError({
+						cause: new Error(
+							`Could not start ACP adapter \`${config.binary}\`: ${cause instanceof Error ? cause.message : String(cause)}`,
+							{ cause },
+						),
+					}),
 			}),
 			(resources) =>
 				Effect.gen(function* () {
