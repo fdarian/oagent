@@ -5,7 +5,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { randomUUIDv7 } from 'bun';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import {
-	type Cause,
+	Cause,
 	Context,
 	Effect,
 	Exit,
@@ -939,10 +939,11 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 			emitter.emit(TERMINAL_EVENT);
 		};
 
+		/** False when the job was no longer running. */
 		const markJobFailed = (
 			job: { internalId: number; jobId: string },
 			message: string,
-		): void => {
+		): boolean => {
 			reservedJobs.delete(job.jobId);
 			const failed = db
 				.update(schema.jobs)
@@ -967,14 +968,15 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					status: 'error',
 				});
 			}
+			return failed !== undefined;
 		};
 
-		const failReserved = (
+		const recordJobFailure = (
 			reservation: JobReservation,
-			error: unknown,
-		): Effect.Effect<void, JobStartError, never> =>
+			message: string,
+		): Effect.Effect<boolean, JobStartError, never> =>
 			Effect.try({
-				try: () => markJobFailed(reservation, formatJobError(error)),
+				try: () => markJobFailed(reservation, message),
 				catch: (cause) =>
 					new JobStartError({
 						code: 'PERSISTENCE_FAILED',
@@ -982,6 +984,37 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 						cause,
 					}),
 			});
+
+		const failReserved = (
+			reservation: JobReservation,
+			error: unknown,
+		): Effect.Effect<void, JobStartError, never> =>
+			recordJobFailure(reservation, formatJobError(error)).pipe(Effect.asVoid);
+
+		// A turn that dies or is interrupted outside cancel and shutdown never
+		// reaches `failReserved`; without this its row stays running until recovery
+		// reaps it with a misleading restart message.
+		const failUntypedExit = (
+			reservation: JobReservation,
+			cause: Cause.Cause<unknown>,
+		): Effect.Effect<void> =>
+			recordJobFailure(reservation, formatUntypedFailure(cause)).pipe(
+				Effect.flatMap((failed) =>
+					failed
+						? Effect.logError(
+								`Job ${reservation.jobId} failed without a typed error`,
+								cause,
+							)
+						: Effect.void,
+				),
+				Effect.catchCause((recordCause) =>
+					Effect.logError(
+						`Could not record the failure of job ${reservation.jobId}`,
+						Cause.combine(cause, recordCause),
+					),
+				),
+				Effect.annotateLogs({ jobId: reservation.jobId }),
+			);
 
 		/** Records a successful turn; false when the job was no longer running. */
 		const markJobDone = (
@@ -1277,6 +1310,13 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 							shutdownJobs.has(input.reservation.jobId)
 								? Effect.void
 								: failReserved(input.reservation, error),
+						),
+						Effect.onExit((exit) =>
+							Exit.isFailure(exit) &&
+							!Cause.hasFails(exit.cause) &&
+							!shutdownJobs.has(input.reservation.jobId)
+								? failUntypedExit(input.reservation, exit.cause)
+								: Effect.void,
 						),
 						Effect.onExit((exit) =>
 							Exit.isFailure(exit)
@@ -2368,6 +2408,12 @@ function toWaitResult(
 		message: job.error_message,
 		sessionId,
 	};
+}
+
+function formatUntypedFailure(cause: Cause.Cause<unknown>): string {
+	return Cause.hasDies(cause)
+		? formatJobError(Cause.squash(cause))
+		: 'The turn was interrupted before it finished.';
 }
 
 function formatJobError(error: unknown): string {
