@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import { getOagentHomeDir } from '@oagent/engine';
 import { Effect } from 'effect';
 import { createEngineClient } from './engine-client.ts';
 import { getServiceStartCommand } from './service/environment.ts';
@@ -76,7 +76,9 @@ export function ensureEngine(url: string, idleExit = '10m') {
 		if (conflict !== undefined) return yield* Effect.fail(new Error(conflict));
 		const command = yield* getServiceStartCommand();
 		const logFile = yield* getServiceLogFile;
+		const homeDir = yield* getOagentHomeDir;
 		yield* Effect.try(() => {
+			fs.mkdirSync(homeDir, { recursive: true });
 			const child = Bun.spawn(
 				[
 					...command,
@@ -90,6 +92,9 @@ export function ensureEngine(url: string, idleExit = '10m') {
 				],
 				{
 					env: engineSpawnEnvironment(parsed.port || '80'),
+					// The caller's cwd may be a worktree that is deleted later; ACP
+					// adapter spawns then fail with ENOENT for the daemon's lifetime.
+					cwd: homeDir,
 					detached: true,
 					stdin: 'ignore',
 					stdout: 'ignore',
@@ -97,7 +102,6 @@ export function ensureEngine(url: string, idleExit = '10m') {
 				},
 			);
 			child.unref();
-			fs.mkdirSync(path.dirname(pidPath), { recursive: true });
 			fs.writeFileSync(pidPath, `${child.pid}\n`, 'utf8');
 		});
 		const deadline = Date.now() + 15_000;

@@ -1,3 +1,4 @@
+import { getOagentHomeDir } from '@oagent/engine';
 import { Effect } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { disableIdleExit, requireServeArgv } from '#/lib/service/daemon.ts';
@@ -94,6 +95,7 @@ export const start = Command.make(
 					}),
 				],
 				pidPath: paths.pidPath,
+				cwd: yield* getOagentHomeDir,
 			});
 
 			writeLines([
