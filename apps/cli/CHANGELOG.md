@@ -1,5 +1,36 @@
 # oagent
 
+## 0.5.0
+
+### Minor Changes
+
+- 77959d2: Record messages typed on claude.ai between turns of a Remote Control session as jobs with `origin: 'remote'`.
+- 7f7f490: Add `claudeCode: { remoteControl: true }` (CLI: `--claude-remote-control`) to start Claude sessions with Remote Control on, and expose its URL through `oagent/client`.
+- ec02a64: Side chats now work for Claude jobs, not just OpenCode.
+- 858cc88: Add `oagent/client`, an Effect library for starting, streaming and waiting on oagent sessions from your own programs, with on-demand local engine start.
+- 6eadf55: Add `permission: 'ask'` and `mode` session options to `oagent/client`, with `permissions.respond` and `pendingPermissions` for answering agent permission requests.
+- 2df86b7: Add the Pi ACP backend through pi-acp, with catalog models, thinking effort controls, externally managed authentication, and session resume.
+- 1734aab: Resume job event streams from `Last-Event-ID` (or `?after=`); `oagent/client` reconnects dropped job streams without repeating events.
+- d550edf: Add user-defined ACP harnesses: save a custom ACP command in settings and use it like a built-in harness.
+  Add `oagent session start --acp "<command>"` to run a session against an unsaved ACP agent.
+- 027a743: Add `oagent session` commands to start, message, get results from, cancel and list sessions from the command line.
+- 7fd5f0f: Add a `history` MCP tool and `oagent session history` command to read a session's past turns and expand a single turn, including a running one's progress.
+- a360156: Filter the web session sidebar by last activity (1d, 3d, 7d, 30d, All), defaulting to the last 3 days.
+- 7fd5f0f: Rename the session `read` MCP tool to `result`.
+- ec2860a: Add `--worktree [branch-name]` and `--worktree-base-branch` to `oagent session start` to name the worktree branch and override its base.
+
+### Patch Changes
+
+- 46c1209: Reject browser requests from other sites and DNS-rebinding hosts to the local server.
+- 0b74275: Report interrupted OpenCode turns and rejected prompts as errors instead of completed jobs.
+- d4a325f: Include the Pi backend in `oagent models --backend` choices and help text.
+- 7574196: Respawn the ACP harness when its process dies between turns instead of failing every later job with "ACP connection closed".
+- e5b54e8: `oagent session list` now defaults to the current directory, matches subdirectories and worktree sessions by their origin directory, and takes `--all`.
+- 5daea92: Fix blank web UI under `serve --idle-exit` caused by missing asset Content-Type headers.
+- fd0fd8f: On-demand and `service start` daemons now share one pid file, so `oagent service stop`/`uninstall` stop whichever runs, and `service start` switches a running on-demand daemon to service mode in place.
+- 5711a24: Recover running jobs whose runner is gone without an engine restart, and end open event streams and waits on them instead of hanging.
+- 0ef8bcc: Add top-level `oagent models`, `oagent agents` and `oagent aliases` commands for listing valid `--model` and `--agent` values.
+
 ## 0.4.0
 
 ### Minor Changes
