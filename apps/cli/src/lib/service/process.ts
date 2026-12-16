@@ -165,6 +165,7 @@ export function loadManagedServerStatus(
 export function startManagedServer(params: {
 	command: ReadonlyArray<string>;
 	pidPath: string;
+	cwd: string;
 }): Effect.Effect<StartManagedServerResult, ServiceError> {
 	return Effect.gen(function* () {
 		const current = yield* loadManagedServerStatus(params.pidPath);
@@ -174,7 +175,9 @@ export function startManagedServer(params: {
 
 		const child = yield* Effect.try({
 			try: () => {
+				fs.mkdirSync(params.cwd, { recursive: true });
 				const spawned = Bun.spawn([...params.command], {
+					cwd: params.cwd,
 					detached: true,
 					stdin: 'ignore',
 					stdout: 'ignore',
