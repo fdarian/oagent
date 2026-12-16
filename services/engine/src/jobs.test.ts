@@ -141,6 +141,118 @@ test.each([null, process.pid])(
 	},
 );
 
+describe('turns that exit without a typed error', () => {
+	const timings = {
+		heartbeatInterval: 60_000,
+		staleAfter: 45_000,
+		reconcileInterval: 60_000,
+	};
+
+	const run = async (
+		harness: Harness,
+		body: (input: {
+			jobs: Jobs['Service'];
+			jobId: string;
+			database: ReturnType<typeof createDatabase>;
+		}) => Effect.Effect<void, unknown>,
+	) => {
+		const database = createDatabase();
+		const session = insertSession(database, {
+			uuid: 'untyped-session',
+			title: 'Untyped',
+			cwd: '/tmp',
+		});
+		try {
+			await Effect.runPromise(
+				Effect.scoped(
+					Effect.gen(function* () {
+						const jobs = yield* Jobs.make.pipe(
+							Effect.provideService(Db, database),
+							Effect.provideService(
+								PermissionRequests,
+								createTestPermissionRequests(database),
+							),
+							Effect.provideService(RecoveryTimings, timings),
+							Effect.provideService(
+								HarnessRegistry,
+								createHarnessRegistry(harness),
+							),
+							Effect.provideService(Agents, {} as Agents['Service']),
+							Effect.provideService(Worktrees, {} as Worktrees['Service']),
+						);
+						const started = yield* jobs.start({
+							session,
+							prompt: 'go',
+							model: 'opencode:test',
+						});
+						yield* body({ jobs, jobId: started.jobId, database });
+					}),
+				),
+			);
+		} finally {
+			database.sqlite.close();
+		}
+	};
+
+	test('a turn that dies fails the job with the defect, not the recovery message', async () => {
+		await run(
+			{
+				backend: 'opencode',
+				runTurn: () =>
+					Effect.die(
+						Object.assign(new Error('spawn opencode ENOENT'), {
+							code: 'ENOENT',
+						}),
+					),
+			} as unknown as Harness,
+			(input) =>
+				Effect.gen(function* () {
+					const result = yield* input.jobs.wait({
+						jobId: input.jobId,
+						timeoutMs: 2_000,
+					});
+					expect(result).toMatchObject({
+						status: 'error',
+						message: 'Error(ENOENT): spawn opencode ENOENT',
+					});
+					const row = input.database.db
+						.select()
+						.from(schema.jobs)
+						.where(eq(schema.jobs.uuid, input.jobId))
+						.get();
+					expect(row?.status).toBe('error');
+					expect(row?.resume_count).toBe(0);
+				}),
+		);
+	});
+
+	test('cancelling a live turn still ends the job cancelled', async () => {
+		await run(
+			{
+				backend: 'opencode',
+				runTurn: () => Effect.never,
+			} as unknown as Harness,
+			(input) =>
+				Effect.gen(function* () {
+					yield* Effect.sleep(10);
+					yield* input.jobs.cancel({ jobId: input.jobId });
+					const result = yield* input.jobs.wait({
+						jobId: input.jobId,
+						timeoutMs: 2_000,
+					});
+					expect(result.status).toBe('cancelled');
+					yield* Effect.sleep(20);
+					const row = input.database.db
+						.select()
+						.from(schema.jobs)
+						.where(eq(schema.jobs.uuid, input.jobId))
+						.get();
+					expect(row?.status).toBe('cancelled');
+				}),
+		);
+	});
+});
+
 describe('stranded job reconciliation', () => {
 	const setup = (heartbeatAgeMs: number, runnerPid: number) => {
 		const database = createDatabase();
