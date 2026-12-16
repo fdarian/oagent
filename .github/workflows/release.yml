@@ -29,13 +29,13 @@ jobs:
       - run: npm install -g npm@latest
       - run: pnpm install --frozen-lockfile
       - id: changesets
-        uses: changesets/action@v1
+        uses: changesets/action@v2
         with:
-          version: bun run ci:version
-          publish: bun run ci:release
-          createGithubReleases: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          version-script: bun run ci:version
+          publish-script: bun run ci:release
+          create-github-releases: true
+          push-with-git-cli: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install rcodesign
         if: steps.changesets.outputs.published == 'true'
@@ -51,7 +51,7 @@ jobs:
       - name: Upload release assets
         if: steps.changesets.outputs.published == 'true'
         run: |
-          VERSION="${{ fromJSON(steps.changesets.outputs.publishedPackages)[0].version }}"
+          VERSION="${{ fromJSON(steps.changesets.outputs.published-packages)[0].version }}"
           TAG="oagent@${VERSION}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "Release $VERSION"
           gh release upload "$TAG" apps/cli/dist/releases/*.tar.gz --clobber
@@ -61,7 +61,7 @@ jobs:
       - name: Update Homebrew formula
         if: steps.changesets.outputs.published == 'true'
         run: |
-          VERSION="${{ fromJSON(steps.changesets.outputs.publishedPackages)[0].version }}"
+          VERSION="${{ fromJSON(steps.changesets.outputs.published-packages)[0].version }}"
           VERSION="$VERSION" bun run --cwd apps/cli scripts/update-homebrew.ts
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
