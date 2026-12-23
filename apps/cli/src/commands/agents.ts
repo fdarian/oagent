@@ -21,6 +21,6 @@ export const agents = Command.make(
 		}).pipe(reportFailure({ json: options.format === 'json' })),
 ).pipe(
 	Command.withDescription(
-		'List configured agent types. Pass a name as --agent to `session start`.',
+		'List configured agent types. Pass a name as --agent to `session start`; the claude backend also accepts Claude Code agents not listed here.',
 	),
 );

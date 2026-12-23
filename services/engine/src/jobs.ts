@@ -366,6 +366,17 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				Effect.catchTag('ModelResolutionError', () => Effect.succeed(false)),
 			);
 
+		const resolveAgentType = (agentType: string, backend: HarnessId) =>
+			agents
+				.resolve(agentType, backend)
+				.pipe(
+					Effect.catchTag('AgentTypeNotFound', (error) =>
+						harnessRegistry.supportsNativeAgents(backend)
+							? Effect.succeed(agentType)
+							: Effect.fail(error),
+					),
+				);
+
 		const resolveAgentTarget = (
 			input: {
 				agentTarget?: string;
@@ -380,7 +391,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 				return resolveInlineAgent(input.agent, backend);
 			return input.agentType === undefined
 				? Effect.succeed(undefined)
-				: agents.resolve(input.agentType, backend);
+				: resolveAgentType(input.agentType, backend);
 		};
 		const validateStart = (input: {
 			model: string;
@@ -891,8 +902,12 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 									model: rest,
 									reasoning_effort: reasoningEffort,
 									agent_type: input.agent?.name ?? input.agentType,
+									// A native agent stays pinned: registering or remapping its
+									// name later must not change a session already using it.
 									agent_target:
-										input.agent !== undefined || input.agentTarget !== undefined
+										input.agent !== undefined ||
+										input.agentTarget !== undefined ||
+										harnessRegistry.supportsNativeAgents(backend)
 											? agentTarget
 											: undefined,
 									session_id: input.session.id,
@@ -1248,7 +1263,16 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 					model: input.reservation.model,
 					onSessionModel,
 					reasoningEffort: input.reservation.reasoningEffort,
-					mode: input.reservation.session.mode ?? input.reservation.agentTarget,
+					...(harness.supportsNativeAgents === true
+						? {
+								agent: input.reservation.agentTarget,
+								mode: input.reservation.session.mode ?? undefined,
+							}
+						: {
+								mode:
+									input.reservation.session.mode ??
+									input.reservation.agentTarget,
+							}),
 					sessionId: harnessSessionId,
 					cwd: input.reservation.cwd,
 					onSessionId,
@@ -2153,7 +2177,7 @@ export class Jobs extends Context.Service<Jobs>()('oagent/Jobs', {
 							? row.job.agent_target
 							: row.job.agent_type === null
 								? undefined
-								: yield* agents.resolve(row.job.agent_type, backend);
+								: yield* resolveAgentType(row.job.agent_type, backend);
 					const claimed = db
 						.update(schema.jobs)
 						.set({

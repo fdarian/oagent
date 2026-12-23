@@ -78,6 +78,7 @@ async function createEnvironment() {
 		resolve: () => Effect.succeed(claude),
 		resolveForSession: () => Effect.succeed(claude),
 		supportsModelSwitch: () => claude.supportsModelSwitch,
+		supportsNativeAgents: () => claude.supportsNativeAgents === true,
 		list: () => Effect.succeed([claude]),
 		listAgentTargets: () => Effect.succeed([]),
 	};

@@ -152,7 +152,9 @@ export const inputSchema = z.object({
 	agent_type: z
 		.string()
 		.optional()
-		.describe('Optional configured agent type from the server instructions.'),
+		.describe(
+			'Optional configured agent type from the server instructions. On the claude backend, also the name of any custom Claude Code agent available in cwd, such as one from .claude/agents.',
+		),
 	forkId: z
 		.string()
 		.optional()

@@ -117,7 +117,9 @@ export const start = Command.make(
 		),
 		agent: Flag.String('agent').pipe(
 			Flag.optional,
-			Flag.withDescription('Configured agent type. See `oagent agents`.'),
+			Flag.withDescription(
+				'Configured agent type (see `oagent agents`), or on the claude backend any custom Claude Code agent available in the session directory, such as one from .claude/agents.',
+			),
 		),
 		fork: Flag.String('fork').pipe(
 			Flag.optional,

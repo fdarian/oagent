@@ -224,6 +224,22 @@ CREATE TABLE harnesses (
 	detected_at INTEGER NOT NULL
 );
 
+CREATE TABLE agents (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL UNIQUE,
+	description TEXT,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE agent_harness_targets (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	backend TEXT NOT NULL,
+	target TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	UNIQUE(agent_id, backend)
+);
 CREATE TABLE model_aliases (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL UNIQUE,

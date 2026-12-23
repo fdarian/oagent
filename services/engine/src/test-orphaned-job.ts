@@ -58,6 +58,7 @@ export async function createOrphanedJob(input: {
 		resolve: () => Effect.succeed(input.harness),
 		resolveForSession: () => Effect.succeed(input.harness),
 		supportsModelSwitch: () => input.harness.supportsModelSwitch,
+		supportsNativeAgents: () => input.harness.supportsNativeAgents === true,
 		list: () => Effect.succeed([input.harness]),
 		listAgentTargets: () => Effect.succeed([]),
 	};

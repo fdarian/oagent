@@ -58,6 +58,9 @@ export class HarnessRegistry extends Context.Service<HarnessRegistry>()(
 			 */
 			const supportsModelSwitch = (harnessId: HarnessId): boolean =>
 				isBackend(harnessId) && byBackend[harnessId].supportsModelSwitch;
+			const supportsNativeAgents = (harnessId: HarnessId): boolean =>
+				isBackend(harnessId) &&
+				byBackend[harnessId].supportsNativeAgents === true;
 			/**
 			 * The one place that turns a session row into its harness: inline
 			 * sessions launch from the definition stored on the row, everything
@@ -88,6 +91,7 @@ export class HarnessRegistry extends Context.Service<HarnessRegistry>()(
 				resolve,
 				resolveForSession,
 				supportsModelSwitch,
+				supportsNativeAgents,
 				list,
 				listAgentTargets,
 			};

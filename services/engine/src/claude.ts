@@ -64,6 +64,8 @@ export const withClaudeCodeOptions =
 							forwardSubagentText: true,
 							// Explicit off: a global Claude setting could otherwise turn it on for sessions that didn't opt in.
 							settings: { remoteControlAtStartup: metadata.remoteControl },
+							// Only applied at session setup: the `agent` config option doesn't load the agent's MCP servers.
+							...(input.agent === undefined ? {} : { agent: input.agent }),
 						},
 					},
 				},
@@ -134,6 +136,7 @@ export class Claude extends Context.Service<Claude>()('oagent/Claude', {
 		const acpAgent = yield* AcpAgent;
 		return {
 			...harness,
+			supportsNativeAgents: true,
 			runTurn: withClaudeCodeOptions(harness.runTurn),
 			watchSession: withRemoteTurnWatching(acpAgent),
 		};

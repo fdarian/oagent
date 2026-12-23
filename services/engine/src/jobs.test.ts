@@ -45,6 +45,7 @@ function createHarnessRegistry(harness: Harness): HarnessRegistry['Service'] {
 		resolve: () => Effect.succeed(harness),
 		resolveForSession: () => Effect.succeed(harness),
 		supportsModelSwitch: () => harness.supportsModelSwitch,
+		supportsNativeAgents: () => harness.supportsNativeAgents === true,
 		list: () => Effect.succeed([harness]),
 		listAgentTargets: () => Effect.succeed([]),
 	};
@@ -1461,6 +1462,7 @@ describe('custom harness model prefixes', () => {
 				resolve,
 				resolveForSession: (session: { backend: string }) =>
 					resolve(session.backend),
+				supportsNativeAgents: () => false,
 				list: () => Effect.succeed([customHarness]),
 				listAgentTargets: () => Effect.succeed([]),
 			} as unknown as HarnessRegistry['Service']),

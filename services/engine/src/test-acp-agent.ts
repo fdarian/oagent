@@ -13,6 +13,9 @@
  * `permission: selected <optionId>` or `permission: cancelled`.
  * A prompt with the text `report-meta` replies with the JSON of the `_meta`
  * the session's newSession or loadSession request carried.
+ * Set `TEST_ACP_AGENTS=a,b` to report an `agent` config option; like the Claude
+ * adapter, it falls back to `default` when `_meta` names an unlisted agent.
+ * A prompt with the text `report-mode` replies with the mode set on the session.
  * A prompt with the text `announce-remote-control` first sends the Claude
  * adapter's Remote Control announcement, naming the URL in
  * `TEST_ACP_REMOTE_CONTROL_URL`.
@@ -45,9 +48,41 @@ const models = (process.env.TEST_ACP_MODELS ?? '')
 const modelConfigId = process.env.TEST_ACP_MODEL_CONFIG_ID ?? 'model';
 const sessionModels = new Map<string, string>();
 
-const configOptionsFor = (sessionId: string) =>
+const agentNames = (process.env.TEST_ACP_AGENTS ?? '')
+	.split(',')
+	.filter((agent) => agent !== '');
+const sessionModes = new Map<string, string>();
+const sessionMetas = new Map<string, unknown>();
+
+const currentAgent = (sessionId: string) => {
+	const meta = sessionMetas.get(sessionId) as
+		| { claudeCode?: { options?: { agent?: string } } }
+		| undefined;
+	const requested = meta?.claudeCode?.options?.agent;
+	return requested !== undefined && agentNames.includes(requested)
+		? requested
+		: 'default';
+};
+
+const agentOptionsFor = (sessionId: string) =>
+	agentNames.length === 0
+		? []
+		: [
+				{
+					id: 'agent',
+					name: 'Agent',
+					type: 'select' as const,
+					currentValue: currentAgent(sessionId),
+					options: ['default', ...agentNames].map((agent) => ({
+						value: agent,
+						name: agent,
+					})),
+				},
+			];
+
+const modelOptionsFor = (sessionId: string) =>
 	models.length === 0
-		? undefined
+		? []
 		: [
 				{
 					id: modelConfigId,
@@ -59,7 +94,13 @@ const configOptionsFor = (sessionId: string) =>
 				},
 			];
 
-const sessionMetas = new Map<string, unknown>();
+const configOptionsFor = (sessionId: string) => {
+	const options = [
+		...modelOptionsFor(sessionId),
+		...agentOptionsFor(sessionId),
+	];
+	return options.length === 0 ? undefined : options;
+};
 
 const inFlight = new Map<string, (steeredText: string) => Promise<void>>();
 const cancelInFlight = new Map<string, () => void>();
@@ -96,6 +137,8 @@ new AgentSideConnection(
 				sessionModels.set(params.sessionId, String(params.value));
 			} else if (params.configId === 'model') {
 				throw new Error('Unknown config option: model');
+			} else if (params.configId === 'mode') {
+				sessionModes.set(params.sessionId, String(params.value));
 			}
 			return { configOptions: configOptionsFor(params.sessionId) ?? [] };
 		},
@@ -165,6 +208,19 @@ new AgentSideConnection(
 						},
 					});
 				}, 100);
+				return { stopReason: 'end_turn' };
+			}
+			if (first?.type === 'text' && first.text === 'report-mode') {
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						content: {
+							type: 'text',
+							text: String(sessionModes.get(params.sessionId)),
+						},
+					},
+				});
 				return { stopReason: 'end_turn' };
 			}
 			if (first?.type === 'text' && first.text === 'report-meta') {

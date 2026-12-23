@@ -55,6 +55,7 @@ async function createFixture() {
 		resolve: () => Effect.succeed(harness),
 		resolveForSession: () => Effect.succeed(harness),
 		supportsModelSwitch: () => harness.supportsModelSwitch,
+		supportsNativeAgents: () => harness.supportsNativeAgents === true,
 		list: () => Effect.succeed([harness]),
 		listAgentTargets: () => Effect.succeed([]),
 	};
