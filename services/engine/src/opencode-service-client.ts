@@ -169,27 +169,28 @@ function runServiceCommand(
 ): Effect.Effect<CommandResult, OpenCodeServiceDiscoveryError> {
 	const command = Effect.scoped(
 		Effect.gen(function* () {
-			const process = yield* Effect.acquireRelease(
+			const child = yield* Effect.acquireRelease(
 				Effect.try({
 					try: () =>
 						Bun.spawn([binaryPath, ...args], {
+							env: process.env,
 							stdin: 'ignore',
 							stdout: 'pipe',
 							stderr: 'pipe',
 						}),
 					catch: (cause) => discoveryError(step, cause),
 				}),
-				(child) =>
+				(proc) =>
 					Effect.sync(() => {
-						if (child.exitCode === null) child.kill();
+						if (proc.exitCode === null) proc.kill();
 					}),
 			);
 			const result = yield* Effect.tryPromise({
 				try: () =>
 					Promise.all([
-						new Response(process.stdout).text(),
-						new Response(process.stderr).text(),
-						process.exited,
+						new Response(child.stdout).text(),
+						new Response(child.stderr).text(),
+						child.exited,
 					]),
 				catch: (cause) => discoveryError(step, cause),
 			});

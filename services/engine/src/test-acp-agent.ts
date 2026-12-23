@@ -7,6 +7,7 @@
  * default) and append the session's model to each reply as `<pid>:<model>`.
  * Set `TEST_ACP_MODEL_CONFIG_ID=x` to name that option `x` instead of `model`;
  * setting `model` then fails like an adapter rejecting an unknown option.
+ * Selecting the model `unavailable-model` always fails.
  * Set `TEST_ACP_FORK=1` to advertise `session/fork` and `session/load`.
  * A prompt with the text `request-permission` asks the client for permission
  * (options `allow` as allow_once, `reject` as reject_once) and replies
@@ -146,6 +147,9 @@ new AgentSideConnection(
 			return { sessionId };
 		},
 		setSessionConfigOption: async (params) => {
+			if (params.value === 'unavailable-model') {
+				throw new Error('Model is not supported in this version');
+			}
 			if (params.configId === modelConfigId) {
 				sessionModels.set(params.sessionId, String(params.value));
 			} else if (params.configId === 'model') {

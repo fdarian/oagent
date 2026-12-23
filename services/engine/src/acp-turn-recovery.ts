@@ -102,12 +102,15 @@ export type AcpTurnRecoveryController = {
 	cleanup: Effect.Effect<void, never, never>;
 };
 
-function getRpcMessage(cause: unknown): string | undefined {
+/** The adapter's own explanation of a failed request, over the generic JSON-RPC message. */
+export function getRpcMessage(cause: unknown): string | undefined {
 	if (typeof cause !== 'object' || cause === null) return undefined;
 	const error = cause as Record<string, unknown>;
 	if (typeof error.data === 'object' && error.data !== null) {
 		const data = error.data as Record<string, unknown>;
 		if (typeof data.message === 'string') return data.message;
+		// Where the ACP SDK puts the message of an error thrown by an agent's handler.
+		if (typeof data.details === 'string') return data.details;
 	}
 	return typeof error.message === 'string' ? error.message : undefined;
 }

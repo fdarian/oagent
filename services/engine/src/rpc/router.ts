@@ -5,6 +5,7 @@ import { os } from '@orpc/server';
 import { Effect, Schema } from 'effect';
 import { Agents } from '../agents.ts';
 import { AliasPresets } from '../alias-presets.ts';
+import { useLoginShellPath } from '../binary-path.ts';
 import { ClaudeCodeOptions } from '../claude-code-metadata.ts';
 import {
 	type CustomHarnessDefinition,
@@ -194,6 +195,8 @@ const router = procedure.router({
 			.effect(function* () {
 				const idleExit = yield* IdleExit;
 				yield* idleExit.disable;
+				// The daemon is now the background service, so it follows the same PATH.
+				useLoginShellPath();
 			}),
 	},
 	jobs: {
@@ -766,6 +769,11 @@ const router = procedure.router({
 			.effect(function* () {
 				const harnesses = yield* Harnesses;
 				return (yield* harnesses.list()).map(toHarnessDto);
+			}),
+		binaries: procedure
+			.input(Schema.toStandardSchemaV1(Schema.Void))
+			.effect(function* () {
+				return yield* (yield* Harnesses).binaries();
 			}),
 		catalog: procedure
 			.input(Schema.toStandardSchemaV1(Schema.Void))

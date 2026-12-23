@@ -1,4 +1,9 @@
-import { acquireHttpListener, Engine, parseIdleDuration } from '@oagent/engine';
+import {
+	acquireHttpListener,
+	Engine,
+	parseIdleDuration,
+	useLoginShellPath,
+} from '@oagent/engine';
 import { type Duration, Effect, Option } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { getLoggerLayer } from '#/lib/logging.ts';
@@ -28,7 +33,10 @@ function runServe(params: {
 	logFile: string | undefined;
 	version: Version;
 	idleExit?: Duration.Duration;
+	loginShellPath: boolean;
 }) {
+	if (params.loginShellPath) useLoginShellPath();
+
 	const baseProgram = Effect.gen(function* () {
 		const listener =
 			params.idleExit === undefined
@@ -68,6 +76,12 @@ export const serveCmd = (version: Version) =>
 					'Register with portless proxy for https://oagent.localhost access (also settable in $OAGENT_HOME_DIR/config.json, default ~/.config/oagent/config.json, via "portless": true)',
 				),
 			),
+			loginShellPath: Flag.Boolean('login-shell-path').pipe(
+				Flag.withDefault(false),
+				Flag.withDescription(
+					"Look up backend CLIs on your login shell's current PATH before this process's own (set by `oagent service start`)",
+				),
+			),
 			logFile: Flag.optional(Flag.String('log-file')).pipe(
 				Flag.withDescription(
 					'Write Effect logs as JSONL to the given file instead of pretty console output',
@@ -85,6 +99,7 @@ export const serveCmd = (version: Version) =>
 					logFile: Option.getOrUndefined(params.logFile),
 					version,
 					idleExit,
+					loginShellPath: params.loginShellPath,
 				});
 			}),
 	);

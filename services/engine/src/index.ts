@@ -11,6 +11,7 @@ export {
 	Agents,
 	AgentTypeNotFound,
 } from './agents.ts';
+export { findBinary, useLoginShellPath } from './binary-path.ts';
 export { Claude } from './claude.ts';
 export {
 	ClaudeCodeOptions,

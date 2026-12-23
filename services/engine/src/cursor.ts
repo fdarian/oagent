@@ -1,11 +1,13 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
-import { Context, Effect, Layer, Ref, Semaphore } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import {
 	AcpAgent,
 	type AcpAgentConfig,
 	checkAcpConnection,
 	probeAcpConnection,
 } from './acp-agent.ts';
+import { findBinary } from './binary-path.ts';
+import { makeVersionLookup } from './binary-version.ts';
 import type { Harness } from './harness.ts';
 import { ModelsCache } from './models-cache.ts';
 import { Settings } from './settings.ts';
@@ -29,24 +31,19 @@ const CURSOR_ID_TO_LABEL: ReadonlyMap<string, string> = new Map(
 
 const CURSOR_BINARY = 'cursor-agent';
 
-type VersionState = {
-	loaded: boolean;
-	value: string | undefined;
-};
-
 export function getCursorBinary(): string {
 	return process.env.OAGENT_CURSOR_BIN ?? CURSOR_BINARY;
 }
 
 export function resolveCursorBinary(): string | undefined {
-	return Bun.which(getCursorBinary()) ?? undefined;
+	return findBinary(getCursorBinary());
 }
 
 export function createCursorAcpConfig(
 	getExtraEnv?: () => Record<string, string>,
 ): AcpAgentConfig {
 	return {
-		binary: resolveCursorBinary() ?? getCursorBinary(),
+		binary: () => resolveCursorBinary() ?? getCursorBinary(),
 		args: ['acp'] as const,
 		clientInfoName: 'oagent',
 		...(getExtraEnv === undefined
@@ -84,24 +81,13 @@ export class Cursor extends Context.Service<Cursor>()('oagent/Cursor', {
 		const createConfig = () =>
 			createCursorAcpConfig(() => settings.getHarnessEnv('cursor'));
 		const check = () => checkAcpConnection('cursor', createConfig());
-		const versionRef = yield* Ref.make<VersionState>({
-			loaded: false,
-			value: undefined,
+		const version = makeVersionLookup({
+			resolveBinary: resolveCursorBinary,
+			detect: () =>
+				probeAcpConnection(createConfig()).pipe(
+					Effect.map((info) => info.agentVersion),
+				),
 		});
-		const versionSemaphore = yield* Semaphore.make(1);
-		const version = () =>
-			versionSemaphore.withPermit(
-				Effect.gen(function* () {
-					const memoized = yield* Ref.get(versionRef);
-					if (memoized.loaded) return memoized.value;
-					const info = yield* probeAcpConnection(createConfig());
-					yield* Ref.set(versionRef, {
-						loaded: true,
-						value: info.agentVersion,
-					});
-					return info.agentVersion;
-				}),
-			);
 		const fetchModels = () =>
 			acpAgent.listModels().pipe(
 				Effect.map((models) =>
@@ -140,6 +126,7 @@ export class Cursor extends Context.Service<Cursor>()('oagent/Cursor', {
 			listModels,
 			listModelEfforts,
 			listAgentTargets: () => Effect.succeed([]),
+			getBinary: getCursorBinary,
 			resolveBinary: resolveCursorBinary,
 			version,
 			invalidate,

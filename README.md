@@ -165,7 +165,7 @@ The `mcp stdio` client uses the same HTTP engine, so its sessions also appear in
 - `oagent mcp stdio` — run a thin-client stdio MCP server, starting a local engine on demand. Flags: `--engine-url`, `--idle-exit` (default `10m`), `--bare`, repeatable `--alias`, `--agents`.
 
 **services** (macOS launchd, auto-starts on login)
-- `oagent service start` — start `oagent serve` in the background with JSONL logging. Flags: `--port` (default 17777), `--portless`.
+- `oagent service start` — start `oagent serve` in the background with JSONL logging. Backend CLIs are looked up on your login shell's current `PATH` at each launch, so reinstalling one needs no restart. Flags: `--port` (default 17777), `--portless`.
 - `oagent service install` — install the macOS login item that runs `oagent service start`. Flag: `--port` (default 17777).
 - `oagent service stop` — stop the running server while retaining the login item.
 - `oagent service restart` — reinstall and restart the login item. Flag: `--port` (default 17777).
@@ -173,6 +173,7 @@ The `mcp stdio` client uses the same HTTP engine, so its sessions also appear in
 - `oagent service uninstall` — stop the server and remove the login item.
 
 **utils**
+- `oagent doctor` — check that the running engine and your shell find the same backend CLIs. Flags: `--json`, `--engine-url`.
 - `oagent doctor mem` — diagnose memory usage of the backend subprocess tree (macOS only). Flag: `--json`.
 
 ### MCP

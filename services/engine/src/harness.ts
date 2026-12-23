@@ -262,6 +262,8 @@ export type Harness = {
 		HarnessError,
 		never
 	>;
+	/** The command as configured, before looking it up. */
+	getBinary: () => string;
 	resolveBinary: () => string | undefined;
 	version: () => Effect.Effect<string | undefined, HarnessError, never>;
 	invalidate: () => Effect.Effect<void, never, never>;
