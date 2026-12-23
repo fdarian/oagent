@@ -11,7 +11,7 @@ export const killProcessGroup = (pid: number) =>
 			'code' in cause &&
 			cause.code === 'ESRCH'
 				? Effect.void
-				: Effect.logWarning('Could not kill ACP process group', cause),
+				: Effect.logWarning('Could not kill process group', cause),
 		),
 		Effect.asVoid,
 	);

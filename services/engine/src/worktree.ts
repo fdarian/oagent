@@ -82,6 +82,8 @@ function runCommand(args: string[], cwd: string, operation: string) {
 				Effect.try({
 					try: () =>
 						Bun.spawn(args, {
+							// Bun's default env is the one this process started with.
+							env: process.env,
 							cwd,
 							stdin: 'ignore',
 							stdout: 'pipe',

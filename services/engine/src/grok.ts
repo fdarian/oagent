@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Ref, Semaphore } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import {
 	type AcpAgentConfig,
 	AcpSessionError,
@@ -7,17 +7,13 @@ import {
 	probeAcpConnection,
 	runAcpTurn,
 } from './acp-agent.ts';
-import { findBinary } from './binary-path.ts';
+import { findBinary, refreshPath } from './binary-path.ts';
+import { makeVersionLookup } from './binary-version.ts';
 import type { Harness } from './harness.ts';
 import { ModelsCache } from './models-cache.ts';
 import { Settings } from './settings.ts';
 
 const GROK_BINARY = 'grok';
-
-type VersionState = {
-	loaded: boolean;
-	value: string | undefined;
-};
 
 export function getGrokBinary(): string {
 	return process.env.OAGENT_GROK_BIN ?? GROK_BINARY;
@@ -51,71 +47,64 @@ export class Grok extends Context.Service<Grok>()('oagent/Grok', {
 		const createConfig = () =>
 			createGrokAcpConfig(undefined, () => settings.getHarnessEnv('grok'));
 		const check = () => checkAcpConnection('grok', createConfig());
-		const versionRef = yield* Ref.make<VersionState>({
-			loaded: false,
-			value: undefined,
+		const version = makeVersionLookup({
+			resolveBinary: resolveGrokBinary,
+			detect: () =>
+				probeAcpConnection(createConfig()).pipe(
+					Effect.map((info) => info.agentVersion),
+				),
 		});
-		const versionSemaphore = yield* Semaphore.make(1);
-		const version = () =>
-			versionSemaphore.withPermit(
-				Effect.gen(function* () {
-					const memoized = yield* Ref.get(versionRef);
-					if (memoized.loaded) return memoized.value;
-					const info = yield* probeAcpConnection(createConfig());
-					yield* Ref.set(versionRef, {
-						loaded: true,
-						value: info.agentVersion,
-					});
-					return info.agentVersion;
-				}),
-			);
 
 		const fetchModels = () =>
-			Effect.tryPromise({
-				try: async () => {
-					const proc = Bun.spawn([launchBinary(), 'models'], {
-						stdout: 'pipe',
-						env: { ...process.env, ...settings.getHarnessEnv('grok') },
-					});
-					const text = await new Response(proc.stdout).text();
-					const exitCode = await proc.exited;
-					if (exitCode !== 0) {
-						throw new Error(`grok models exited with code ${exitCode}`);
-					}
-					const lines = text.split('\n');
-					const availableIdx = lines.findIndex(
-						(line) => line.trim() === 'Available models:',
-					);
-					if (availableIdx === -1) {
-						throw new Error(
-							'Unexpected grok models output: no "Available models:" section found',
-						);
-					}
-					const models: { id: string }[] = [];
-					for (let i = availableIdx + 1; i < lines.length; i++) {
-						const rawLine = lines[i];
-						if (rawLine === undefined) break;
-						const line = rawLine.trim();
-						if (line === '') break;
-						let id = line;
-						if (id.startsWith('- ') || id.startsWith('* ')) {
-							id = id.slice(2);
-						}
-						const suffix = ' (default)';
-						if (id.endsWith(suffix)) {
-							id = id.slice(0, -suffix.length);
-						}
-						if (id.length > 0) {
-							models.push({ id });
-						}
-					}
-					if (models.length === 0) {
-						throw new Error('No models found in grok models output');
-					}
-					return models;
-				},
-				catch: (cause) => new AcpSessionError({ cause }),
-			});
+			refreshPath.pipe(
+				Effect.andThen(
+					Effect.tryPromise({
+						try: async () => {
+							const proc = Bun.spawn([launchBinary(), 'models'], {
+								stdout: 'pipe',
+								env: { ...process.env, ...settings.getHarnessEnv('grok') },
+							});
+							const text = await new Response(proc.stdout).text();
+							const exitCode = await proc.exited;
+							if (exitCode !== 0) {
+								throw new Error(`grok models exited with code ${exitCode}`);
+							}
+							const lines = text.split('\n');
+							const availableIdx = lines.findIndex(
+								(line) => line.trim() === 'Available models:',
+							);
+							if (availableIdx === -1) {
+								throw new Error(
+									'Unexpected grok models output: no "Available models:" section found',
+								);
+							}
+							const models: { id: string }[] = [];
+							for (let i = availableIdx + 1; i < lines.length; i++) {
+								const rawLine = lines[i];
+								if (rawLine === undefined) break;
+								const line = rawLine.trim();
+								if (line === '') break;
+								let id = line;
+								if (id.startsWith('- ') || id.startsWith('* ')) {
+									id = id.slice(2);
+								}
+								const suffix = ' (default)';
+								if (id.endsWith(suffix)) {
+									id = id.slice(0, -suffix.length);
+								}
+								if (id.length > 0) {
+									models.push({ id });
+								}
+							}
+							if (models.length === 0) {
+								throw new Error('No models found in grok models output');
+							}
+							return models;
+						},
+						catch: (cause) => new AcpSessionError({ cause }),
+					}),
+				),
+			);
 		const modelCache = yield* ModelsCache.make(() => fetchModels());
 		const listModels = () => modelCache.get();
 		const listModelEfforts = () => Effect.succeed([]);

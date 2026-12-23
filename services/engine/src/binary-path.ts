@@ -5,6 +5,8 @@ import { killProcessGroup } from './process-group.ts';
 const SHELL_TIMEOUT = '5 seconds';
 /** Long enough that probing every harness at once starts one shell. */
 const REFRESH_INTERVAL_MS = 10_000;
+/** A broken or hanging shell must not delay every launch by the timeout. */
+const RETRY_INTERVAL_MS = 10 * 60_000;
 const MARKER = '__OAGENT_PATH__';
 
 export class LoginShellPathError extends Schema.TaggedError<LoginShellPathError>()(
@@ -67,6 +69,9 @@ export function readLoginShellPath(
 									SHELL: shell,
 									TERM: 'dumb',
 									PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+									// Startup files start another ssh-agent when this is missing.
+									SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+									TMPDIR: process.env.TMPDIR,
 								},
 								stdin: 'ignore',
 								stdout: 'pipe',
@@ -76,7 +81,13 @@ export function readLoginShellPath(
 						),
 					catch: (cause) => new LoginShellPathError({ cause }),
 				}),
-				(process) => killProcessGroup(process.pid),
+				(child) =>
+					// macOS refuses to signal the group of an exited shell that has not
+					// been reaped yet, so give it a moment to finish.
+					Effect.promise(() => child.exited).pipe(
+						Effect.timeoutOption(500),
+						Effect.andThen(killProcessGroup(child.pid)),
+					),
 			);
 			const value = yield* Effect.tryPromise({
 				try: () => readUntilSecondMarker(child.stdout),
@@ -112,29 +123,27 @@ export function makePathRefresh(options: {
 	setPath: (value: string) => void;
 }): Effect.Effect<void> {
 	const lock = Semaphore.makeUnsafe(1);
-	const state = { refreshedAt: undefined as number | undefined };
+	const state = { nextReadAt: 0 };
 	return lock.withPermit(
 		Effect.gen(function* () {
-			if (
-				state.refreshedAt !== undefined &&
-				performance.now() - state.refreshedAt < REFRESH_INTERVAL_MS
-			) {
-				return;
-			}
-			yield* options.readShellPath.pipe(
-				Effect.map((shellPath) =>
-					options.setPath(mergePaths(shellPath, options.savedPath)),
-				),
+			if (performance.now() < state.nextReadAt) return;
+			const interval = yield* options.readShellPath.pipe(
+				Effect.map((shellPath) => {
+					options.setPath(mergePaths(shellPath, options.savedPath));
+					return REFRESH_INTERVAL_MS;
+				}),
 				Effect.catchTag('LoginShellPathError', (error) =>
-					Effect.logWarning(`${error.message}; keeping the current PATH`),
+					Effect.logWarning(`${error.message}; keeping the current PATH`).pipe(
+						Effect.as(RETRY_INTERVAL_MS),
+					),
 				),
 			);
-			state.refreshedAt = performance.now();
+			state.nextReadAt = performance.now() + interval;
 		}),
 	);
 }
 
-const active = { refresh: Effect.void as Effect.Effect<void> };
+const active = { refresh: undefined as Effect.Effect<void> | undefined };
 
 /**
  * Makes `refreshPath` follow the login shell. Only for the background service:
@@ -142,6 +151,8 @@ const active = { refresh: Effect.void as Effect.Effect<void> };
  * one its caller chose.
  */
 export function useLoginShellPath() {
+	// A second call would take the already refreshed PATH for the saved one.
+	if (active.refresh !== undefined) return;
 	const shell = os.userInfo().shell;
 	if (shell === null) return;
 	active.refresh = makePathRefresh({
@@ -155,5 +166,5 @@ export function useLoginShellPath() {
 
 /** Brings `process.env.PATH` up to date before looking up a harness binary. */
 export const refreshPath: Effect.Effect<void> = Effect.suspend(
-	() => active.refresh,
+	() => active.refresh ?? Effect.void,
 );

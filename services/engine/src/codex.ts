@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Ref, Schema, Semaphore } from 'effect';
+import { Context, Effect, Layer, Ref, Schema } from 'effect';
 import {
 	AcpAgent,
 	type AcpAgentConfig,
@@ -6,7 +6,8 @@ import {
 	checkAcpConnection,
 	probeAcpConnection,
 } from './acp-agent.ts';
-import { findBinary } from './binary-path.ts';
+import { findBinary, refreshPath } from './binary-path.ts';
+import { makeVersionLookup } from './binary-version.ts';
 import {
 	type Harness,
 	HarnessAuthError,
@@ -19,11 +20,6 @@ import { Settings } from './settings.ts';
 
 const CODEX_ACP_BINARY = 'codex-acp';
 const CODEX_CLI_BINARY = 'codex';
-
-type VersionState = {
-	loaded: boolean;
-	value: string | undefined;
-};
 
 type CodexCommandResult = {
 	exitCode: number;
@@ -203,24 +199,13 @@ export class Codex extends Context.Service<Codex>()('oagent/Codex', {
 				settings.getHarnessEnv('codex'),
 			);
 		const check = () => checkAcpConnection('codex', createConfig());
-		const versionRef = yield* Ref.make<VersionState>({
-			loaded: false,
-			value: undefined,
+		const version = makeVersionLookup({
+			resolveBinary: resolveCodexBinary,
+			detect: () =>
+				probeAcpConnection(createConfig()).pipe(
+					Effect.map((info) => info.agentVersion),
+				),
 		});
-		const versionSemaphore = yield* Semaphore.make(1);
-		const version = () =>
-			versionSemaphore.withPermit(
-				Effect.gen(function* () {
-					const memoized = yield* Ref.get(versionRef);
-					if (memoized.loaded) return memoized.value;
-					const info = yield* probeAcpConnection(createConfig());
-					yield* Ref.set(versionRef, {
-						loaded: true,
-						value: info.agentVersion,
-					});
-					return info.agentVersion;
-				}),
-			);
 		const fetchModels = () =>
 			acpAgent.listModels().pipe(
 				Effect.map((models) => {
@@ -376,6 +361,7 @@ export class Codex extends Context.Service<Codex>()('oagent/Codex', {
 				if (pending !== undefined) {
 					return { backend: 'codex', status: 'pending' as const };
 				}
+				yield* refreshPath;
 				const binary = resolveCodexCliBinary();
 				if (binary === undefined) {
 					return { backend: 'codex', status: 'unsupported' as const };
@@ -422,6 +408,7 @@ export class Codex extends Context.Service<Codex>()('oagent/Codex', {
 						...pending.prompt,
 					};
 				}
+				yield* refreshPath;
 				const binary = resolveCodexCliBinary();
 				if (binary === undefined) {
 					return { backend: 'codex', status: 'unsupported' as const };
@@ -483,6 +470,7 @@ export class Codex extends Context.Service<Codex>()('oagent/Codex', {
 		const logout = (): Effect.Effect<HarnessAuthStatus, CodexAuthError> =>
 			Effect.gen(function* () {
 				yield* cancelLogin();
+				yield* refreshPath;
 				const binary = resolveCodexCliBinary();
 				if (binary === undefined) {
 					return { backend: 'codex', status: 'unsupported' as const };

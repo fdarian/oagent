@@ -859,21 +859,27 @@ function runMem(params: { json: boolean }) {
 
 function runBinaries(params: { engineUrl: string; json: boolean }) {
 	return Effect.gen(function* () {
-		const report = compareBinaries(
-			// No on-demand spawn: a new engine would copy this shell's PATH, so
-			// there would be nothing to compare.
-			yield* Effect.tryPromise({
-				try: () => createEngineClient(params.engineUrl).harnesses.binaries(),
-				catch: (cause) =>
-					new Error(
-						isConnectionRefused(cause)
-							? `No oagent engine is running at ${params.engineUrl}`
-							: errorMessage(cause),
-						{ cause },
-					),
-			}),
-			findBinary,
-		);
+		// No on-demand spawn: a new engine would copy this shell's PATH, so
+		// there would be nothing to compare.
+		const engineBinaries = yield* Effect.tryPromise({
+			try: () => createEngineClient(params.engineUrl).harnesses.binaries(),
+			catch: (cause) =>
+				new Error(
+					isConnectionRefused(cause)
+						? `No oagent engine is running at ${params.engineUrl}`
+						: errorMessage(cause),
+					{ cause },
+				),
+		});
+		// An engine without this route answers with something else entirely.
+		if (!Array.isArray(engineBinaries)) {
+			return yield* Effect.fail(
+				new Error(
+					`The engine at ${params.engineUrl} is older than this CLI; restart it with \`oagent service restart\``,
+				),
+			);
+		}
+		const report = compareBinaries(engineBinaries, findBinary);
 		writeStdout(
 			params.json ? JSON.stringify(report) : renderBinariesReport(report),
 		);

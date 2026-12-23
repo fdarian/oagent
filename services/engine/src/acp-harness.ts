@@ -1,4 +1,4 @@
-import { Effect, Layer, Ref, Semaphore } from 'effect';
+import { Effect, Layer } from 'effect';
 import {
 	AcpAgent,
 	type AcpAgentConfig,
@@ -7,6 +7,7 @@ import {
 	probeAcpConnection,
 } from './acp-agent.ts';
 import { findBinary } from './binary-path.ts';
+import { makeVersionLookup } from './binary-version.ts';
 import {
 	type Harness,
 	type HarnessId,
@@ -85,24 +86,13 @@ export function makeAcpAdapterHarness(
 		const settings = yield* Settings;
 		const config = () =>
 			createConfig(() => settings.getHarnessEnv(options.backend));
-		const versionRef = yield* Ref.make<{
-			loaded: boolean;
-			value: string | undefined;
-		}>({ loaded: false, value: undefined });
-		const semaphore = yield* Semaphore.make(1);
-		const version = () =>
-			semaphore.withPermit(
-				Effect.gen(function* () {
-					const memoized = yield* Ref.get(versionRef);
-					if (memoized.loaded) return memoized.value;
-					const info = yield* probeAcpConnection(config());
-					yield* Ref.set(versionRef, {
-						loaded: true,
-						value: info.agentVersion,
-					});
-					return info.agentVersion;
-				}),
-			);
+		const version = makeVersionLookup({
+			resolveBinary: resolveBinary,
+			detect: () =>
+				probeAcpConnection(config()).pipe(
+					Effect.map((info) => info.agentVersion),
+				),
+		});
 		const models = yield* ModelsCache.make(() =>
 			acpAgent
 				.listModels()

@@ -90,16 +90,18 @@ test('concurrent refreshes read the shell once', async () => {
 
 test('a failed read keeps the current PATH', async () => {
 	const paths: Array<string> = [];
-	await Effect.runPromise(
-		makePathRefresh({
-			readShellPath: Effect.fail(
-				new LoginShellPathError({ cause: new Error('broken shell') }),
-			),
-			savedPath: '/old',
-			setPath: (value) => {
-				paths.push(value);
-			},
+	const state = { reads: 0 };
+	const refresh = makePathRefresh({
+		readShellPath: Effect.suspend(() => {
+			state.reads += 1;
+			return new LoginShellPathError({ cause: new Error('broken shell') });
 		}),
-	);
+		savedPath: '/old',
+		setPath: (value) => {
+			paths.push(value);
+		},
+	});
+	await Effect.runPromise(Effect.andThen(refresh, refresh));
 	expect(paths).toEqual([]);
+	expect(state.reads).toBe(1);
 });

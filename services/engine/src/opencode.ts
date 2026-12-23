@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Ref, Schema, Semaphore } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
 import {
 	AcpAgent,
 	type AcpAgentConfig,
@@ -10,7 +10,8 @@ import {
 	checkAcpConnection,
 	type TurnCompletion,
 } from './acp-agent.ts';
-import { findBinary } from './binary-path.ts';
+import { findBinary, refreshPath } from './binary-path.ts';
+import { makeVersionLookup } from './binary-version.ts';
 import {
 	type Harness,
 	HarnessSteerError,
@@ -83,11 +84,6 @@ type OpenCodeCommandResult = {
 	exitCode: number;
 	stdout: string;
 	stderr: string;
-};
-
-type VersionState = {
-	loaded: boolean;
-	value: string | undefined;
 };
 
 export class OpenCodeSteerNotSupportedError extends Schema.TaggedError<OpenCodeSteerNotSupportedError>()(
@@ -376,11 +372,6 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 		const createConfig = () =>
 			createOpenCodeAcpConfig(() => settings.getHarnessEnv('opencode'));
 		const check = () => checkAcpConnection('opencode', createConfig());
-		const versionRef = yield* Ref.make<VersionState>({
-			loaded: false,
-			value: undefined,
-		});
-		const versionSemaphore = yield* Semaphore.make(1);
 
 		// OpenCode 2.0.9 rejects custom agents omitted from its cached ACP catalog,
 		// but its session API can persist the selection before the prompt starts.
@@ -501,61 +492,61 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 			messageId: string;
 		}) => serviceClient.getFirstMessageAfter(launchBinary(), input);
 
-		const version = () =>
-			versionSemaphore.withPermit(
-				Effect.gen(function* () {
-					const memoized = yield* Ref.get(versionRef);
-					if (memoized.loaded) return memoized.value;
-					const detected = yield* resolveOpenCodeVersion(launchBinary());
-					yield* Ref.set(versionRef, { loaded: true, value: detected });
-					return detected;
-				}),
-			);
+		const version = makeVersionLookup({
+			resolveBinary: resolveOpenCodeBinary,
+			detect: () => resolveOpenCodeVersion(launchBinary()),
+		});
 
 		const listModelsCli = () =>
-			Effect.tryPromise({
-				try: async () => {
-					const proc = Bun.spawn([launchBinary(), 'models'], {
-						stdout: 'pipe',
-						stderr: 'pipe',
-						env: { ...process.env, ...settings.getHarnessEnv('opencode') },
-					});
-					const output = await Promise.all([
-						new Response(proc.stdout).text(),
-						new Response(proc.stderr).text(),
-						proc.exited,
-					]);
-					const stdout = output[0];
-					const stderr = output[1];
-					const exitCode = output[2];
-					const detail = commandOutput(stdout, stderr);
-					if (exitCode !== 0) {
-						throw new Error(
-							detail.length > 0
-								? `opencode models exited with code ${exitCode}: ${detail}`
-								: `opencode models exited with code ${exitCode}`,
-						);
-					}
-					const ids = stdout
-						.trim()
-						.split('\n')
-						.map((line) => line.trim())
-						.filter((line) => line.length > 0);
-					if (ids.length === 0) {
-						throw new Error(
-							detail.length > 0
-								? `opencode models returned no models: ${detail}`
-								: 'opencode models returned no models',
-						);
-					}
-					const unexpected = ids.find((id) => !/^[^/\s]+\/\S+$/.test(id));
-					if (unexpected !== undefined) {
-						throw new Error(`Unexpected opencode model output: ${unexpected}`);
-					}
-					return ids.map((id) => ({ id }));
-				},
-				catch: (cause) => new AcpSessionError({ cause }),
-			});
+			refreshPath.pipe(
+				Effect.andThen(
+					Effect.tryPromise({
+						try: async () => {
+							const proc = Bun.spawn([launchBinary(), 'models'], {
+								stdout: 'pipe',
+								stderr: 'pipe',
+								env: { ...process.env, ...settings.getHarnessEnv('opencode') },
+							});
+							const output = await Promise.all([
+								new Response(proc.stdout).text(),
+								new Response(proc.stderr).text(),
+								proc.exited,
+							]);
+							const stdout = output[0];
+							const stderr = output[1];
+							const exitCode = output[2];
+							const detail = commandOutput(stdout, stderr);
+							if (exitCode !== 0) {
+								throw new Error(
+									detail.length > 0
+										? `opencode models exited with code ${exitCode}: ${detail}`
+										: `opencode models exited with code ${exitCode}`,
+								);
+							}
+							const ids = stdout
+								.trim()
+								.split('\n')
+								.map((line) => line.trim())
+								.filter((line) => line.length > 0);
+							if (ids.length === 0) {
+								throw new Error(
+									detail.length > 0
+										? `opencode models returned no models: ${detail}`
+										: 'opencode models returned no models',
+								);
+							}
+							const unexpected = ids.find((id) => !/^[^/\s]+\/\S+$/.test(id));
+							if (unexpected !== undefined) {
+								throw new Error(
+									`Unexpected opencode model output: ${unexpected}`,
+								);
+							}
+							return ids.map((id) => ({ id }));
+						},
+						catch: (cause) => new AcpSessionError({ cause }),
+					}),
+				),
+			);
 
 		const listSessionCatalog = (): Effect.Effect<
 			AcpSessionCatalog,
