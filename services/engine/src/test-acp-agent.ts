@@ -13,8 +13,9 @@
  * `permission: selected <optionId>` or `permission: cancelled`.
  * A prompt with the text `report-meta` replies with the JSON of the `_meta`
  * the session's newSession or loadSession request carried.
- * Set `TEST_ACP_AGENTS=a,b` to report an `agent` config option; like the Claude
- * adapter, it falls back to `default` when `_meta` names an unlisted agent.
+ * Set `TEST_ACP_AGENTS_FILE` to a file holding `a,b` to report an `agent` config
+ * option. Like the Claude adapter, it falls back to `default` when `_meta` names
+ * an unlisted agent, and a session keeps its agents until `session/close`.
  * A prompt with the text `report-mode` replies with the mode set on the session.
  * A prompt with the text `announce-remote-control` first sends the Claude
  * adapter's Remote Control announcement, naming the URL in
@@ -30,6 +31,7 @@
  * `agent_message_chunk` and the closing `usage_update` with `cost` and
  * `_meta['_claude/origin']`.
  */
+import { readFileSync } from 'node:fs';
 import {
 	AgentSideConnection,
 	ndJsonStream,
@@ -48,9 +50,16 @@ const models = (process.env.TEST_ACP_MODELS ?? '')
 const modelConfigId = process.env.TEST_ACP_MODEL_CONFIG_ID ?? 'model';
 const sessionModels = new Map<string, string>();
 
-const agentNames = (process.env.TEST_ACP_AGENTS ?? '')
-	.split(',')
-	.filter((agent) => agent !== '');
+const agentsFile = process.env.TEST_ACP_AGENTS_FILE;
+const sessionAgentNames = new Map<string, ReadonlyArray<string>>();
+const agentNamesOf = (sessionId: string): ReadonlyArray<string> => {
+	const known = sessionAgentNames.get(sessionId);
+	if (known !== undefined) return known;
+	const names =
+		agentsFile === undefined ? [] : readFileSync(agentsFile, 'utf8').split(',');
+	sessionAgentNames.set(sessionId, names);
+	return names;
+};
 const sessionModes = new Map<string, string>();
 const sessionMetas = new Map<string, unknown>();
 
@@ -59,13 +68,13 @@ const currentAgent = (sessionId: string) => {
 		| { claudeCode?: { options?: { agent?: string } } }
 		| undefined;
 	const requested = meta?.claudeCode?.options?.agent;
-	return requested !== undefined && agentNames.includes(requested)
+	return requested !== undefined && agentNamesOf(sessionId).includes(requested)
 		? requested
 		: 'default';
 };
 
 const agentOptionsFor = (sessionId: string) =>
-	agentNames.length === 0
+	agentNamesOf(sessionId).length === 0
 		? []
 		: [
 				{
@@ -73,7 +82,7 @@ const agentOptionsFor = (sessionId: string) =>
 					name: 'Agent',
 					type: 'select' as const,
 					currentValue: currentAgent(sessionId),
-					options: ['default', ...agentNames].map((agent) => ({
+					options: ['default', ...agentNamesOf(sessionId)].map((agent) => ({
 						value: agent,
 						name: agent,
 					})),
@@ -125,6 +134,10 @@ new AgentSideConnection(
 		loadSession: async (params) => {
 			sessionMetas.set(params.sessionId, params._meta);
 			return { configOptions: configOptionsFor(params.sessionId) };
+		},
+		closeSession: async (params) => {
+			sessionAgentNames.delete(params.sessionId);
+			return {};
 		},
 		unstable_forkSession: async (params) => {
 			const sessionId = crypto.randomUUID();

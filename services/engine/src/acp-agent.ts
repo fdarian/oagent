@@ -827,6 +827,18 @@ export function runAcpTurn(
 					input.agent !== undefined &&
 					sessionResult.currentAgent !== input.agent
 				) {
+					// Left open, the adapter keeps this session's process running and
+					// answers later loads with the same stale agent list.
+					yield* Effect.tryPromise(() =>
+						env.conn.closeSession({ sessionId: sessionResult.sessionId }),
+					).pipe(
+						Effect.catch((cause) =>
+							Effect.logWarning(
+								`Could not close session ${sessionResult.sessionId} after its agent was unavailable`,
+								cause,
+							),
+						),
+					);
 					const available =
 						sessionResult.availableAgents.length === 0
 							? 'none'

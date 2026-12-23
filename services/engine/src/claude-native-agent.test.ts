@@ -31,14 +31,13 @@ const agentScript = fileURLToPath(
 const previousEnv = {
 	OAGENT_CLAUDE_BIN: process.env.OAGENT_CLAUDE_BIN,
 	TEST_ACP_FORK: process.env.TEST_ACP_FORK,
-	TEST_ACP_AGENTS: process.env.TEST_ACP_AGENTS,
+	TEST_ACP_AGENTS_FILE: process.env.TEST_ACP_AGENTS_FILE,
 };
+const directory = mkdtempSync(join(tmpdir(), 'claude-native-agent-'));
+const agentsFile = join(directory, 'agents');
 
 beforeAll(() => {
-	const binary = join(
-		mkdtempSync(join(tmpdir(), 'claude-native-agent-')),
-		'claude-agent-acp',
-	);
+	const binary = join(directory, 'claude-agent-acp');
 	writeFileSync(
 		binary,
 		`#!/bin/sh\nexec "${process.execPath}" "${agentScript}" "$@"\n`,
@@ -46,7 +45,8 @@ beforeAll(() => {
 	chmodSync(binary, 0o755);
 	process.env.OAGENT_CLAUDE_BIN = binary;
 	process.env.TEST_ACP_FORK = '1';
-	process.env.TEST_ACP_AGENTS = 'posthog,oracle';
+	process.env.TEST_ACP_AGENTS_FILE = agentsFile;
+	writeFileSync(agentsFile, 'posthog,oracle');
 });
 
 afterAll(() => {
@@ -273,6 +273,37 @@ describe('Claude Code agents', () => {
 				.get()?.harness_session_id,
 		).toBeNull();
 		await engine.close();
+		database.sqlite.close();
+	});
+
+	test('a follow-up works again once a missing agent is restored', async () => {
+		const database = createTestDatabase();
+		const first = await startEngine(database);
+		const started = await Effect.runPromise(
+			first.sessions.start({ ...startInput, agentType: 'posthog' }),
+		);
+		await first.wait(started);
+		await first.close();
+
+		const second = await startEngine(database);
+		const send = () =>
+			Effect.runPromise(
+				second.sessions.sendMessage({
+					sessionId: started.sessionId,
+					prompt: 'report-meta',
+				}),
+			);
+		writeFileSync(agentsFile, 'oracle');
+		try {
+			expect(await second.wait(await send())).toMatchObject({
+				status: 'error',
+				message: expect.stringContaining('AGENT_NOT_AVAILABLE'),
+			});
+		} finally {
+			writeFileSync(agentsFile, 'posthog,oracle');
+		}
+		expect(agentOf(await second.wait(await send()))).toBe('posthog');
+		await second.close();
 		database.sqlite.close();
 	});
 
