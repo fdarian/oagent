@@ -1,5 +1,19 @@
 # oagent
 
+## 0.6.0
+
+### Minor Changes
+
+- 114635b: `--agent` and `agent_type` now select a Claude Code agent on the `claude` backend, including agents from `.claude/agents` that aren't configured in oagent.
+  
+  A configured agent's `claude` target is now a Claude Code agent name, no longer a permission mode such as `plan`. Use the session `mode` for that.
+
+### Patch Changes
+
+- 3cf1f4d: Fail a job with an error message when its ACP adapter cannot be started, instead of the job dying silently.
+- 6647823: Run background engines from the oagent home directory, so deleting the worktree that started one no longer breaks every agent spawn.
+- 1221aa7: Fail a job immediately with the real error when its turn crashes, instead of leaving it running until recovery reports an engine restart.
+
 ## 0.5.0
 
 ### Minor Changes
