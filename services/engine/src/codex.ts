@@ -6,6 +6,7 @@ import {
 	checkAcpConnection,
 	probeAcpConnection,
 } from './acp-agent.ts';
+import { findBinary } from './binary-path.ts';
 import {
 	type Harness,
 	HarnessAuthError,
@@ -105,7 +106,7 @@ export function getCodexBinary(): string {
 }
 
 export function resolveCodexBinary(): string | undefined {
-	return Bun.which(getCodexBinary()) ?? undefined;
+	return findBinary(getCodexBinary());
 }
 
 export function getCodexCliBinary(): string {
@@ -113,7 +114,7 @@ export function getCodexCliBinary(): string {
 }
 
 export function resolveCodexCliBinary(): string | undefined {
-	return Bun.which(getCodexCliBinary()) ?? undefined;
+	return findBinary(getCodexCliBinary());
 }
 
 export function createCodexAcpConfig(
@@ -121,7 +122,7 @@ export function createCodexAcpConfig(
 	getExtraEnv?: () => Record<string, string>,
 ): AcpAgentConfig {
 	return {
-		binary: resolveCodexBinary() ?? getCodexBinary(),
+		binary: () => resolveCodexBinary() ?? getCodexBinary(),
 		args: [] as const,
 		clientInfoName: 'oagent',
 		env: () => {
@@ -526,6 +527,7 @@ export class Codex extends Context.Service<Codex>()('oagent/Codex', {
 			listModels,
 			listModelEfforts,
 			listAgentTargets: () => Effect.succeed([]),
+			getBinary: getCodexBinary,
 			resolveBinary: resolveCodexBinary,
 			version,
 			invalidate,

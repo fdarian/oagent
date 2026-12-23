@@ -767,6 +767,11 @@ const router = procedure.router({
 				const harnesses = yield* Harnesses;
 				return (yield* harnesses.list()).map(toHarnessDto);
 			}),
+		binaries: procedure
+			.input(Schema.toStandardSchemaV1(Schema.Void))
+			.effect(function* () {
+				return yield* (yield* Harnesses).binaries();
+			}),
 		catalog: procedure
 			.input(Schema.toStandardSchemaV1(Schema.Void))
 			.effect(function* () {

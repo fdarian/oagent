@@ -1,6 +1,14 @@
+import { findBinary } from '@oagent/engine';
 import { Effect } from 'effect';
 import { Command, Flag } from 'effect/cli';
-import type { Version } from '#/lib/misc.ts';
+import {
+	compareBinaries,
+	renderBinariesReport,
+} from '#/lib/doctor-binaries.ts';
+import { engineUrlFlag, writeStdout } from '#/lib/engine-cli.ts';
+import { createEngineClient } from '#/lib/engine-client.ts';
+import { isConnectionRefused } from '#/lib/engine-spawn.ts';
+import { errorMessage, type Version } from '#/lib/misc.ts';
 
 type PsProcess = {
 	pid: number;
@@ -48,10 +56,6 @@ type MemReport = {
 	otherOagent: TreeSection | undefined;
 	orphanedOpencode: TreeSection | undefined;
 };
-
-function errorMessage(cause: unknown): string {
-	return cause instanceof Error ? cause.message : String(cause);
-}
 
 /** Parse `ps -axo pid=,ppid=,rss=,command=` lines. */
 function parsePsOutput(raw: string): ReadonlyArray<PsProcess> {
@@ -853,6 +857,38 @@ function runMem(params: { json: boolean }) {
 	);
 }
 
+function runBinaries(params: { engineUrl: string; json: boolean }) {
+	return Effect.gen(function* () {
+		const report = compareBinaries(
+			// No on-demand spawn: a new engine would copy this shell's PATH, so
+			// there would be nothing to compare.
+			yield* Effect.tryPromise({
+				try: () => createEngineClient(params.engineUrl).harnesses.binaries(),
+				catch: (cause) =>
+					new Error(
+						isConnectionRefused(cause)
+							? `No oagent engine is running at ${params.engineUrl}`
+							: errorMessage(cause),
+						{ cause },
+					),
+			}),
+			findBinary,
+		);
+		writeStdout(
+			params.json ? JSON.stringify(report) : renderBinariesReport(report),
+		);
+	}).pipe(
+		Effect.catch((error) =>
+			Effect.sync(() => {
+				process.stderr.write(
+					`${params.json ? JSON.stringify({ status: 'error', message: error.message }) : error.message}\n`,
+				);
+				process.exitCode = 1;
+			}),
+		),
+	);
+}
+
 export const doctorCmd = (_version: Version) => {
 	const mem = Command.make(
 		'mem',
@@ -871,8 +907,20 @@ export const doctorCmd = (_version: Version) => {
 		),
 	);
 
-	return Command.make('doctor').pipe(
-		Command.withDescription('Diagnostics for local oagent installations'),
+	return Command.make(
+		'doctor',
+		{
+			engineUrl: engineUrlFlag,
+			json: Flag.Boolean('json').pipe(
+				Flag.withDefault(false),
+				Flag.withDescription('Emit the report as JSON instead of markdown.'),
+			),
+		},
+		(opts) => runBinaries({ engineUrl: opts.engineUrl, json: opts.json }),
+	).pipe(
+		Command.withDescription(
+			'Check that the running engine and your shell find the same backend CLIs',
+		),
 		Command.withSubcommands([mem]),
 	);
 };

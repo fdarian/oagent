@@ -7,6 +7,7 @@ import {
 	probeAcpConnection,
 	runAcpTurn,
 } from './acp-agent.ts';
+import { findBinary } from './binary-path.ts';
 import type { Harness } from './harness.ts';
 import { ModelsCache } from './models-cache.ts';
 import { Settings } from './settings.ts';
@@ -23,7 +24,7 @@ export function getGrokBinary(): string {
 }
 
 export function resolveGrokBinary(): string | undefined {
-	return Bun.which(getGrokBinary()) ?? undefined;
+	return findBinary(getGrokBinary());
 }
 
 export function createGrokAcpConfig(
@@ -31,7 +32,7 @@ export function createGrokAcpConfig(
 	getExtraEnv?: () => Record<string, string>,
 ): AcpAgentConfig {
 	return {
-		binary: resolveGrokBinary() ?? getGrokBinary(),
+		binary: () => resolveGrokBinary() ?? getGrokBinary(),
 		args:
 			model === undefined
 				? ['agent', 'stdio']
@@ -46,7 +47,7 @@ export function createGrokAcpConfig(
 export class Grok extends Context.Service<Grok>()('oagent/Grok', {
 	make: Effect.gen(function* () {
 		const settings = yield* Settings;
-		const binary = resolveGrokBinary() ?? getGrokBinary();
+		const launchBinary = () => resolveGrokBinary() ?? getGrokBinary();
 		const createConfig = () =>
 			createGrokAcpConfig(undefined, () => settings.getHarnessEnv('grok'));
 		const check = () => checkAcpConnection('grok', createConfig());
@@ -72,7 +73,7 @@ export class Grok extends Context.Service<Grok>()('oagent/Grok', {
 		const fetchModels = () =>
 			Effect.tryPromise({
 				try: async () => {
-					const proc = Bun.spawn([binary, 'models'], {
+					const proc = Bun.spawn([launchBinary(), 'models'], {
 						stdout: 'pipe',
 						env: { ...process.env, ...settings.getHarnessEnv('grok') },
 					});
@@ -146,6 +147,7 @@ export class Grok extends Context.Service<Grok>()('oagent/Grok', {
 			listModels,
 			listModelEfforts,
 			listAgentTargets: () => Effect.succeed([]),
+			getBinary: getGrokBinary,
 			resolveBinary: resolveGrokBinary,
 			version,
 			invalidate,

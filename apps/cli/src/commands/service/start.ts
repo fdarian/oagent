@@ -34,6 +34,7 @@ function getServeArgs(params: {
 		'--port',
 		String(params.port),
 		...portlessArgs,
+		'--login-shell-path',
 		'--log-file',
 		params.logFile,
 		'--log-level',

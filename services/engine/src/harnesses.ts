@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { Context, Effect, Layer, Schema } from 'effect';
+import { refreshPath } from './binary-path.ts';
 import { Db } from './db/client.ts';
 import * as schema from './db/schema.ts';
 import type {
@@ -18,6 +19,12 @@ export type HarnessRecord = {
 	binaryPath: string;
 	version: string | undefined;
 	detectedAt: Date;
+};
+
+export type HarnessBinary = {
+	backend: HarnessId;
+	command: string;
+	binaryPath: string | undefined;
 };
 
 export type { HarnessCheckResult } from './harness.ts';
@@ -78,6 +85,7 @@ export class Harnesses extends Context.Service<Harnesses>()(
 				HarnessesError
 			> =>
 				Effect.gen(function* () {
+					yield* refreshPath;
 					const allHarnesses = yield* harnessRegistry.list();
 					const detected = yield* Effect.try({
 						try: () =>
@@ -145,6 +153,17 @@ export class Harnesses extends Context.Service<Harnesses>()(
 					});
 
 					return yield* readList('refresh');
+				});
+
+			/** What the next launch of each harness runs, unlike the stored `list`. */
+			const binaries = (): Effect.Effect<ReadonlyArray<HarnessBinary>> =>
+				Effect.gen(function* () {
+					yield* refreshPath;
+					return (yield* harnessRegistry.list()).map((harness) => ({
+						backend: harness.backend,
+						command: harness.getBinary(),
+						binaryPath: harness.resolveBinary(),
+					}));
 				});
 
 			const check = (
@@ -253,6 +272,7 @@ export class Harnesses extends Context.Service<Harnesses>()(
 
 			return {
 				list,
+				binaries,
 				refresh,
 				check,
 				authStatus,

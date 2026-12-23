@@ -4,6 +4,7 @@ import {
 	ClientSideConnection,
 	ndJsonStream,
 	PROTOCOL_VERSION,
+	RequestError,
 	type RequestPermissionRequest,
 	type RequestPermissionResponse,
 	type SessionConfigOption,
@@ -24,31 +25,19 @@ import {
 	AcpTurnFailed,
 	type AcpTurnRecovery,
 	createAcpTurnRecovery,
+	getRpcMessage,
 } from './acp-turn-recovery.ts';
+import { refreshPath } from './binary-path.ts';
 import type { HarnessCheckResult, HarnessId } from './harness.ts';
+import { killProcessGroup } from './process-group.ts';
 
 type AcpEnv =
 	| Record<string, string | undefined>
 	| (() => Record<string, string | undefined>);
 
-const killProcessGroup = (pid: number) =>
-	Effect.try({
-		try: () => process.kill(-pid, 'SIGKILL'),
-		catch: (cause) => cause,
-	}).pipe(
-		Effect.catch((cause) =>
-			typeof cause === 'object' &&
-			cause !== null &&
-			'code' in cause &&
-			cause.code === 'ESRCH'
-				? Effect.void
-				: Effect.logWarning('Could not kill ACP process group', cause),
-		),
-		Effect.asVoid,
-	);
-
 export type AcpAgentConfig = {
-	binary: string;
+	/** A function is called at each launch, so a reinstalled adapter is found again. */
+	binary: string | (() => string);
 	args: readonly string[];
 	clientInfoName: string;
 	env?: AcpEnv;
@@ -65,6 +54,9 @@ export class AcpSessionError extends Schema.TaggedError<AcpSessionError>()(
 	{ cause: Schema.Defect() },
 ) {
 	override get message() {
+		if (this.cause instanceof RequestError) {
+			return getRpcMessage(this.cause) ?? String(this.cause);
+		}
 		return String(this.cause);
 	}
 }
@@ -122,16 +114,6 @@ export class AcpForkNotSupportedError extends Schema.TaggedError<AcpForkNotSuppo
 	override get message() {
 		return 'The ACP agent does not advertise session/fork support.';
 	}
-}
-
-function getRpcMessage(cause: unknown): string | undefined {
-	if (typeof cause !== 'object' || cause === null) return undefined;
-	const error = cause as Record<string, unknown>;
-	if (typeof error.data === 'object' && error.data !== null) {
-		const data = error.data as Record<string, unknown>;
-		if (typeof data.message === 'string') return data.message;
-	}
-	return typeof error.message === 'string' ? error.message : undefined;
 }
 
 function isSelectGroup(
@@ -311,6 +293,9 @@ export function createAcpConnection(
 	config: AcpAgentConfig,
 ): Effect.Effect<AcpConnection, AcpSessionError, Scope> {
 	return Effect.gen(function* () {
+		yield* refreshPath;
+		const binary =
+			typeof config.binary === 'function' ? config.binary() : config.binary;
 		const subprocess = yield* Effect.acquireRelease(
 			Effect.try({
 				try: () => {
@@ -330,11 +315,8 @@ export function createAcpConnection(
 							: typeof config.env === 'function'
 								? config.env()
 								: config.env;
-					const env =
-						configuredEnv === undefined
-							? undefined
-							: { ...process.env, ...configuredEnv };
-					const proc = Bun.spawn([config.binary, ...config.args], {
+					const env = { ...process.env, ...configuredEnv };
+					const proc = Bun.spawn([binary, ...config.args], {
 						stdin: transform.readable,
 						stdout: 'pipe',
 						stderr: 'inherit',
@@ -347,7 +329,7 @@ export function createAcpConnection(
 				catch: (cause) =>
 					new AcpSessionError({
 						cause: new Error(
-							`Could not start ACP adapter \`${config.binary}\`: ${cause instanceof Error ? cause.message : String(cause)}`,
+							`Could not start ACP adapter \`${binary}\`: ${cause instanceof Error ? cause.message : String(cause)}`,
 							{ cause },
 						),
 					}),

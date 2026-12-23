@@ -10,6 +10,7 @@ import {
 	checkAcpConnection,
 	type TurnCompletion,
 } from './acp-agent.ts';
+import { findBinary } from './binary-path.ts';
 import {
 	type Harness,
 	HarnessSteerError,
@@ -134,7 +135,7 @@ export function getOpenCodeBinary(): string {
 }
 
 export function resolveOpenCodeBinary(): string | undefined {
-	return Bun.which(getOpenCodeBinary()) ?? undefined;
+	return findBinary(getOpenCodeBinary());
 }
 
 function commandOutput(stdout: string, stderr: string): string {
@@ -282,6 +283,7 @@ export function resolveOpenCodeVersion(
 				Effect.try({
 					try: () =>
 						Bun.spawn([binary, '--version'], {
+							env: process.env,
 							stdout: 'pipe',
 							stderr: 'pipe',
 						}),
@@ -347,7 +349,7 @@ export function createOpenCodeAcpConfig(
 	getExtraEnv?: () => Record<string, string>,
 ): AcpAgentConfig {
 	return {
-		binary: resolveOpenCodeBinary() ?? getOpenCodeBinary(),
+		binary: () => resolveOpenCodeBinary() ?? getOpenCodeBinary(),
 		args: ['acp'] as const,
 		clientInfoName: 'oagent',
 		...(getExtraEnv === undefined
@@ -370,7 +372,7 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 		const settings = yield* Settings;
 		const acpAgent = yield* AcpAgent;
 		const serviceClient = yield* OpenCodeServiceClient;
-		const binary = resolveOpenCodeBinary() ?? getOpenCodeBinary();
+		const launchBinary = () => resolveOpenCodeBinary() ?? getOpenCodeBinary();
 		const createConfig = () =>
 			createOpenCodeAcpConfig(() => settings.getHarnessEnv('opencode'));
 		const check = () => checkAcpConnection('opencode', createConfig());
@@ -389,7 +391,11 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 		}) =>
 			Effect.gen(function* () {
 				const env = settings.getHarnessEnv('opencode');
-				const agents = yield* listOpenCodeAgents(binary, env, input.cwd);
+				const agents = yield* listOpenCodeAgents(
+					launchBinary(),
+					env,
+					input.cwd,
+				);
 				if (!agents.some((agent) => agent.id === input.mode)) {
 					const available = agents
 						.slice(0, 10)
@@ -401,7 +407,12 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 						cause: new Error(`Unknown OpenCode agent: ${input.mode}`),
 					});
 				}
-				yield* switchOpenCodeAgent(binary, env, input.sessionId, input.mode);
+				yield* switchOpenCodeAgent(
+					launchBinary(),
+					env,
+					input.sessionId,
+					input.mode,
+				);
 			}).pipe(
 				Effect.mapError((cause) =>
 					cause instanceof AcpTurnFailed
@@ -430,7 +441,7 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 						cwd: input.cwd,
 					}),
 				beforePrompt: (sessionId) =>
-					serviceClient.disableQuestion(binary, sessionId).pipe(
+					serviceClient.disableQuestion(launchBinary(), sessionId).pipe(
 						Effect.mapError(
 							(cause) =>
 								new AcpTurnFailed({
@@ -442,7 +453,7 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 					),
 				recovery: {
 					isSessionBusy: (sessionId) =>
-						serviceClient.isSessionActive(binary, sessionId).pipe(
+						serviceClient.isSessionActive(launchBinary(), sessionId).pipe(
 							Effect.mapError(
 								(cause) =>
 									new AcpTurnFailed({
@@ -453,7 +464,7 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 							),
 						),
 					isTurnComplete: (sessionId) =>
-						serviceClient.getLatestMessage(binary, sessionId).pipe(
+						serviceClient.getLatestMessage(launchBinary(), sessionId).pipe(
 							Effect.map(evaluateOpenCodeTurnCompletion),
 							Effect.mapError(
 								(cause) =>
@@ -478,24 +489,24 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 			Effect.gen(function* () {
 				yield* requireSteerSupport();
 				return {
-					sessionId: yield* serviceClient.forkSession(binary, input),
+					sessionId: yield* serviceClient.forkSession(launchBinary(), input),
 				};
 			});
 
 		const getLatestMessageId = (sessionId: string) =>
-			serviceClient.getLatestMessageId(binary, sessionId);
+			serviceClient.getLatestMessageId(launchBinary(), sessionId);
 
 		const getFirstMessageAfter = (input: {
 			sessionId: string;
 			messageId: string;
-		}) => serviceClient.getFirstMessageAfter(binary, input);
+		}) => serviceClient.getFirstMessageAfter(launchBinary(), input);
 
 		const version = () =>
 			versionSemaphore.withPermit(
 				Effect.gen(function* () {
 					const memoized = yield* Ref.get(versionRef);
 					if (memoized.loaded) return memoized.value;
-					const detected = yield* resolveOpenCodeVersion(binary);
+					const detected = yield* resolveOpenCodeVersion(launchBinary());
 					yield* Ref.set(versionRef, { loaded: true, value: detected });
 					return detected;
 				}),
@@ -504,7 +515,7 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 		const listModelsCli = () =>
 			Effect.tryPromise({
 				try: async () => {
-					const proc = Bun.spawn([binary, 'models'], {
+					const proc = Bun.spawn([launchBinary(), 'models'], {
 						stdout: 'pipe',
 						stderr: 'pipe',
 						env: { ...process.env, ...settings.getHarnessEnv('opencode') },
@@ -563,7 +574,7 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 					if (major >= 2) {
 						const catalog = yield* acpAgent.listSessionCatalog();
 						const modes = yield* listOpenCodeAgents(
-							binary,
+							launchBinary(),
 							settings.getHarnessEnv('opencode'),
 							process.cwd(),
 						).pipe(
@@ -632,7 +643,7 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 							}),
 					),
 				);
-				return yield* serviceClient.steer(binary, input).pipe(
+				return yield* serviceClient.steer(launchBinary(), input).pipe(
 					Effect.mapError(
 						(error) =>
 							new HarnessSteerError({
@@ -676,6 +687,7 @@ export class OpenCode extends Context.Service<OpenCode>()('oagent/OpenCode', {
 			listSessionCatalog,
 			listModelEfforts,
 			listAgentTargets,
+			getBinary: getOpenCodeBinary,
 			resolveBinary: resolveOpenCodeBinary,
 			version,
 			invalidate,

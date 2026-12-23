@@ -6,6 +6,7 @@ import {
 	checkAcpConnection,
 	probeAcpConnection,
 } from './acp-agent.ts';
+import { findBinary } from './binary-path.ts';
 import type { Harness } from './harness.ts';
 import { ModelsCache } from './models-cache.ts';
 import { Settings } from './settings.ts';
@@ -39,14 +40,14 @@ export function getCursorBinary(): string {
 }
 
 export function resolveCursorBinary(): string | undefined {
-	return Bun.which(getCursorBinary()) ?? undefined;
+	return findBinary(getCursorBinary());
 }
 
 export function createCursorAcpConfig(
 	getExtraEnv?: () => Record<string, string>,
 ): AcpAgentConfig {
 	return {
-		binary: resolveCursorBinary() ?? getCursorBinary(),
+		binary: () => resolveCursorBinary() ?? getCursorBinary(),
 		args: ['acp'] as const,
 		clientInfoName: 'oagent',
 		...(getExtraEnv === undefined
@@ -140,6 +141,7 @@ export class Cursor extends Context.Service<Cursor>()('oagent/Cursor', {
 			listModels,
 			listModelEfforts,
 			listAgentTargets: () => Effect.succeed([]),
+			getBinary: getCursorBinary,
 			resolveBinary: resolveCursorBinary,
 			version,
 			invalidate,

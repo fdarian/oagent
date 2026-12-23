@@ -6,6 +6,7 @@ import {
 	checkAcpConnection,
 	probeAcpConnection,
 } from './acp-agent.ts';
+import { findBinary } from './binary-path.ts';
 import {
 	type Harness,
 	type HarnessId,
@@ -45,11 +46,11 @@ export function makeAcpAdapterHarness(
 		options.binaryEnvVar === undefined
 			? options.defaultBinary
 			: (process.env[options.binaryEnvVar] ?? options.defaultBinary);
-	const resolveBinary = () => Bun.which(getBinary()) ?? undefined;
+	const resolveBinary = () => findBinary(getBinary());
 	const createConfig = (
 		getExtraEnv?: () => Record<string, string>,
 	): AcpAgentConfig => ({
-		binary: resolveBinary() ?? getBinary(),
+		binary: () => resolveBinary() ?? getBinary(),
 		args: options.args ?? [],
 		clientInfoName: 'oagent',
 		...(options.nativeSubagents === true ? { nativeSubagents: true } : {}),
@@ -160,6 +161,7 @@ export function makeAcpAdapterHarness(
 			listModels: () => models.get(),
 			listModelEfforts,
 			listAgentTargets: () => Effect.succeed([]),
+			getBinary,
 			resolveBinary,
 			version,
 			invalidate: () =>

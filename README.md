@@ -173,6 +173,7 @@ The `mcp stdio` client uses the same HTTP engine, so its sessions also appear in
 - `oagent service uninstall` — stop the server and remove the login item.
 
 **utils**
+- `oagent doctor` — check that the running engine and your shell find the same backend CLIs. Flags: `--json`, `--engine-url`.
 - `oagent doctor mem` — diagnose memory usage of the backend subprocess tree (macOS only). Flag: `--json`.
 
 ### MCP

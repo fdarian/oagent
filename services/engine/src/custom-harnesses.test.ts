@@ -250,6 +250,25 @@ describe('CustomHarnesses instances', () => {
 		await Effect.runPromise(closeServices(services));
 	});
 
+	test("a rejected model shows the adapter's own explanation", async () => {
+		const services = createServices();
+		await Effect.runPromise(services.customHarnesses.create(input()));
+		const harness = await Effect.runPromise(
+			services.customHarnesses.resolve('my-agent'),
+		);
+		const error = await Effect.runPromise(
+			harness
+				.runTurn({
+					prompt: 'hi',
+					cwd: process.cwd(),
+					model: 'unavailable-model',
+				})
+				.pipe(Effect.flip),
+		);
+		expect(error.message).toContain('Model is not supported in this version');
+		await Effect.runPromise(closeServices(services));
+	});
+
 	test('steer and fork fail with typed errors when the adapter lacks the capability', async () => {
 		const services = createServices();
 		await Effect.runPromise(services.customHarnesses.create(input()));
