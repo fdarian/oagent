@@ -243,6 +243,11 @@ export type HarnessForkSessionBefore = (input: {
 export type Harness = {
 	backend: HarnessId;
 	supportsModelSwitch: boolean;
+	/**
+	 * The harness resolves agent names from its own configuration and takes the
+	 * agent separately from the ACP session mode.
+	 */
+	supportsNativeAgents?: boolean;
 	runTurn: AcpAgent['Service']['runTurn'];
 	listModels: () => Effect.Effect<
 		ReadonlyArray<ModelEntry>,

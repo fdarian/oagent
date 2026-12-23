@@ -13,6 +13,10 @@
  * `permission: selected <optionId>` or `permission: cancelled`.
  * A prompt with the text `report-meta` replies with the JSON of the `_meta`
  * the session's newSession or loadSession request carried.
+ * Set `TEST_ACP_AGENTS_FILE` to a file holding `a,b` to report an `agent` config
+ * option. Like the Claude adapter, it falls back to `default` when `_meta` names
+ * an unlisted agent, and a session keeps its agents until `session/close`.
+ * A prompt with the text `report-mode` replies with the mode set on the session.
  * A prompt with the text `announce-remote-control` first sends the Claude
  * adapter's Remote Control announcement, naming the URL in
  * `TEST_ACP_REMOTE_CONTROL_URL`.
@@ -27,6 +31,7 @@
  * `agent_message_chunk` and the closing `usage_update` with `cost` and
  * `_meta['_claude/origin']`.
  */
+import { readFileSync } from 'node:fs';
 import {
 	AgentSideConnection,
 	ndJsonStream,
@@ -45,9 +50,48 @@ const models = (process.env.TEST_ACP_MODELS ?? '')
 const modelConfigId = process.env.TEST_ACP_MODEL_CONFIG_ID ?? 'model';
 const sessionModels = new Map<string, string>();
 
-const configOptionsFor = (sessionId: string) =>
+const agentsFile = process.env.TEST_ACP_AGENTS_FILE;
+const sessionAgentNames = new Map<string, ReadonlyArray<string>>();
+const agentNamesOf = (sessionId: string): ReadonlyArray<string> => {
+	const known = sessionAgentNames.get(sessionId);
+	if (known !== undefined) return known;
+	const names =
+		agentsFile === undefined ? [] : readFileSync(agentsFile, 'utf8').split(',');
+	sessionAgentNames.set(sessionId, names);
+	return names;
+};
+const sessionModes = new Map<string, string>();
+const sessionMetas = new Map<string, unknown>();
+
+const currentAgent = (sessionId: string) => {
+	const meta = sessionMetas.get(sessionId) as
+		| { claudeCode?: { options?: { agent?: string } } }
+		| undefined;
+	const requested = meta?.claudeCode?.options?.agent;
+	return requested !== undefined && agentNamesOf(sessionId).includes(requested)
+		? requested
+		: 'default';
+};
+
+const agentOptionsFor = (sessionId: string) =>
+	agentNamesOf(sessionId).length === 0
+		? []
+		: [
+				{
+					id: 'agent',
+					name: 'Agent',
+					type: 'select' as const,
+					currentValue: currentAgent(sessionId),
+					options: ['default', ...agentNamesOf(sessionId)].map((agent) => ({
+						value: agent,
+						name: agent,
+					})),
+				},
+			];
+
+const modelOptionsFor = (sessionId: string) =>
 	models.length === 0
-		? undefined
+		? []
 		: [
 				{
 					id: modelConfigId,
@@ -59,7 +103,13 @@ const configOptionsFor = (sessionId: string) =>
 				},
 			];
 
-const sessionMetas = new Map<string, unknown>();
+const configOptionsFor = (sessionId: string) => {
+	const options = [
+		...modelOptionsFor(sessionId),
+		...agentOptionsFor(sessionId),
+	];
+	return options.length === 0 ? undefined : options;
+};
 
 const inFlight = new Map<string, (steeredText: string) => Promise<void>>();
 const cancelInFlight = new Map<string, () => void>();
@@ -85,6 +135,10 @@ new AgentSideConnection(
 			sessionMetas.set(params.sessionId, params._meta);
 			return { configOptions: configOptionsFor(params.sessionId) };
 		},
+		closeSession: async (params) => {
+			sessionAgentNames.delete(params.sessionId);
+			return {};
+		},
 		unstable_forkSession: async (params) => {
 			const sessionId = crypto.randomUUID();
 			const model = sessionModels.get(params.sessionId);
@@ -96,6 +150,8 @@ new AgentSideConnection(
 				sessionModels.set(params.sessionId, String(params.value));
 			} else if (params.configId === 'model') {
 				throw new Error('Unknown config option: model');
+			} else if (params.configId === 'mode') {
+				sessionModes.set(params.sessionId, String(params.value));
 			}
 			return { configOptions: configOptionsFor(params.sessionId) ?? [] };
 		},
@@ -165,6 +221,19 @@ new AgentSideConnection(
 						},
 					});
 				}, 100);
+				return { stopReason: 'end_turn' };
+			}
+			if (first?.type === 'text' && first.text === 'report-mode') {
+				await conn.sessionUpdate({
+					sessionId: params.sessionId,
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						content: {
+							type: 'text',
+							text: String(sessionModes.get(params.sessionId)),
+						},
+					},
+				});
 				return { stopReason: 'end_turn' };
 			}
 			if (first?.type === 'text' && first.text === 'report-meta') {

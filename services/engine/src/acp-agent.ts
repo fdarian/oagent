@@ -209,6 +209,15 @@ function extractSessionCurrentModel(
 	return findModelSelectOption(configOptions)?.currentValue;
 }
 
+const AGENT_CONFIG_ID = 'agent';
+
+function extractCurrentAgent(
+	configOptions: ReadonlyArray<SessionConfigOption> | null | undefined,
+): string | undefined {
+	const option = configOptions?.find((entry) => entry.id === AGENT_CONFIG_ID);
+	return option?.type === 'select' ? option.currentValue : undefined;
+}
+
 export type AcpModeOption = {
 	readonly id: string;
 	readonly name: string;
@@ -232,6 +241,8 @@ type AcpTurnSessionResult = {
 	/** Undefined when the adapter reports no model option. */
 	readonly modelConfigId: string | undefined;
 	readonly availableModes: ReadonlyArray<AcpModeOption>;
+	readonly currentAgent: string | undefined;
+	readonly availableAgents: ReadonlyArray<string>;
 };
 
 function extractModeOptions(
@@ -712,6 +723,8 @@ export function runAcpTurn(
 		model?: string;
 		reasoningEffort?: string;
 		mode?: string;
+		/** The agent `sessionMeta` selects; the turn fails unless the session reports it as current. */
+		agent?: string;
 		setUnlistedMode?: (input: {
 			sessionId: string;
 			mode: string;
@@ -769,6 +782,11 @@ export function runAcpTurn(
 								currentModel: extractSessionCurrentModel(res.configOptions),
 								modelConfigId: extractSessionModelConfigId(res.configOptions),
 								availableModes: extractModeOptions(res.configOptions),
+								currentAgent: extractCurrentAgent(res.configOptions),
+								availableAgents: extractSelectOptions(
+									res.configOptions,
+									AGENT_CONFIG_ID,
+								).map((option) => option.value),
 							})),
 						);
 					}
@@ -788,6 +806,11 @@ export function runAcpTurn(
 								currentModel: extractSessionCurrentModel(res.configOptions),
 								modelConfigId: extractSessionModelConfigId(res.configOptions),
 								availableModes: extractModeOptions(res.configOptions),
+								currentAgent: extractCurrentAgent(res.configOptions),
+								availableAgents: extractSelectOptions(
+									res.configOptions,
+									AGENT_CONFIG_ID,
+								).map((option) => option.value),
 							})),
 						)
 						.pipe(
@@ -796,6 +819,38 @@ export function runAcpTurn(
 							),
 						);
 				})();
+
+				// The Claude adapter silently runs its default agent for a name it
+				// can't resolve. Checked before `onSessionId` so a new session that
+				// failed here isn't kept for later turns.
+				if (
+					input.agent !== undefined &&
+					sessionResult.currentAgent !== input.agent
+				) {
+					// Left open, the adapter keeps this session's process running and
+					// answers later loads with the same stale agent list.
+					yield* Effect.tryPromise(() =>
+						env.conn.closeSession({ sessionId: sessionResult.sessionId }),
+					).pipe(
+						Effect.catch((cause) =>
+							Effect.logWarning(
+								`Could not close session ${sessionResult.sessionId} after its agent was unavailable`,
+								cause,
+							),
+						),
+					);
+					const available =
+						sessionResult.availableAgents.length === 0
+							? 'none'
+							: sessionResult.availableAgents.join(', ');
+					return yield* new AcpTurnFailed({
+						code: 'AGENT_NOT_AVAILABLE',
+						message: `Agent "${input.agent}" is not available in ${input.cwd}. Available agents: ${available}.`,
+						cause: new Error(
+							`The session reported agent ${sessionResult.currentAgent}`,
+						),
+					});
+				}
 
 				const onSessionId = input.onSessionId;
 				if (onSessionId !== undefined) {
@@ -996,6 +1051,7 @@ export function makeAcpAgent(config: AcpAgentConfig) {
 			model?: string;
 			reasoningEffort?: string;
 			mode?: string;
+			agent?: string;
 			setUnlistedMode?: (input: {
 				sessionId: string;
 				mode: string;
