@@ -8,22 +8,20 @@ const entrypoints = [
 
 export async function compileBinary(options: {
 	outfile: string;
-	target?: string;
-	bytecode?: boolean;
 	production: boolean;
 }): Promise<void> {
 	const version = buildVersion(options.production);
-	const compile = options.target
-		? { outfile: options.outfile, target: options.target }
-		: { outfile: options.outfile };
-
 	const result = await Bun.build({
 		entrypoints: entrypoints,
 		target: 'bun',
 		minify: true,
 		define: { OAGENT_BUILD_VERSION: JSON.stringify(version) },
-		bytecode: options.bytecode ?? false,
-		compile: compile,
+		compile: {
+			outfile: options.outfile,
+			aot: true,
+			// The binary runs inside users' projects: a `preload` in their bunfig.toml must not run in it.
+			autoloadBunfig: false,
+		},
 	});
 
 	if (!result.success) {
