@@ -18,6 +18,8 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,31 +60,62 @@ jobs:
           PUBLISHED: ${{ steps.changesets.outputs.published }}
           PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.published-packages }}
 
-      - name: Install rcodesign
-        if: steps.release.outputs.version != ''
-        run: |
-          curl -L https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz | tar --strip-components=1 -xzf -
-          sudo mv rcodesign /usr/local/bin/
-          rcodesign --version
-
-      - name: Build binaries
-        if: steps.release.outputs.version != ''
-        run: bun run --cwd apps/cli build:binaries --prod
-
-      - name: Upload release assets
+      - name: Ensure GitHub release
         if: steps.release.outputs.version != ''
         run: |
           TAG="oagent@${VERSION}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "Release $VERSION"
-          gh release upload "$TAG" apps/cli/dist/releases/*.tar.gz --clobber
         env:
           VERSION: ${{ steps.release.outputs.version }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Update Homebrew formula
-        if: steps.release.outputs.version != ''
-        run: |
-          bun run --cwd apps/cli scripts/update-homebrew.ts
+  # Bun's AOT compiler can't cross-compile, so every platform builds on its own runner.
+  binaries:
+    name: Binary (${{ matrix.runner }})
+    needs: release
+    if: needs.release.outputs.version != ''
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('oagent@{0}', inputs.version) || '' }}
+      - uses: pnpm/setup@v2
+        with:
+          cache: false
+          install: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Build binary
+        run: bun run --cwd apps/cli build:release --prod
+      - name: Upload release asset
+        run: gh release upload "oagent@${VERSION}" apps/cli/dist/releases/*.tar.gz --clobber
         env:
-          VERSION: ${{ steps.release.outputs.version }}
+          VERSION: ${{ needs.release.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  homebrew:
+    name: Update Homebrew formula
+    needs: [release, binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('oagent@{0}', inputs.version) || '' }}
+      - uses: oven-sh/setup-bun@v2
+      - name: Download release assets
+        run: gh release download "oagent@${VERSION}" --pattern 'oagent-*.tar.gz' --dir apps/cli/dist/releases
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update formula
+        run: bun run --cwd apps/cli scripts/update-homebrew.ts
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

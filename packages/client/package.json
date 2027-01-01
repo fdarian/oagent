@@ -20,7 +20,7 @@
 		"@oagent/config": "workspace:*",
 		"@oagent/engine": "workspace:*",
 		"@orpc/server": "catalog:",
-		"@types/bun": "^1.4.2",
+		"@types/bun": "^1.5.0",
 		"effect": "catalog:",
 		"tsrs": "catalog:",
 		"typescript": "catalog:"
